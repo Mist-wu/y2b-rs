@@ -649,6 +649,18 @@ impl Database {
     ) -> Result<bool> {
         let mut c = self.conn();
         let tx = c.transaction()?;
+        let published = published_at.or(candidate.published_at);
+        if let Some(reason) =
+            super::incidents::publication_block(&tx, &candidate.video_id, published)?
+        {
+            let retry = published
+                .is_none()
+                .then(|| format_timestamp(Utc::now() + chrono::Duration::minutes(30)));
+            tx.execute("UPDATE video_candidates SET gate_state=?,last_error=?,next_gate_at=?,gate_attempts=gate_attempts+1 WHERE video_id=?",
+                params![if retry.is_some() {"deferred"}else{"rejected"},reason,retry,candidate.video_id])?;
+            tx.commit()?;
+            return Ok(false);
+        }
         let transfer_mode = match candidate.channel_id {
             Some(channel_id) => tx.query_row(
                 "SELECT transfer_mode FROM channels WHERE id=?",

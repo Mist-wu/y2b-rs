@@ -299,6 +299,10 @@ impl YoutubeDataApi {
             .items
             .into_iter()
             .filter_map(|item| {
+                let published_at = item
+                    .content_details
+                    .as_ref()
+                    .and_then(|d| d.video_published_at);
                 let video_id = item
                     .content_details
                     .and_then(|details| details.video_id)
@@ -310,7 +314,7 @@ impl YoutubeDataApi {
                 Some(PlaylistVideo {
                     video_id,
                     title: item.snippet.title,
-                    published_at: item.snippet.published_at,
+                    published_at,
                 })
             })
             .collect();
@@ -582,7 +586,6 @@ struct PlaylistItem {
 #[serde(rename_all = "camelCase")]
 struct PlaylistSnippet {
     title: Option<String>,
-    published_at: Option<DateTime<Utc>>,
     resource_id: Option<ResourceId>,
 }
 
@@ -595,6 +598,7 @@ struct ResourceId {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PlaylistContentDetails {
+    video_published_at: Option<DateTime<Utc>>,
     video_id: Option<String>,
 }
 
@@ -638,6 +642,7 @@ impl VideoItem {
             title: self.snippet.title.unwrap_or_else(|| "Untitled".to_string()),
             description: None,
             uploader: None,
+            youtube_published_at: self.snippet.published_at,
             upload_date: None,
             channel: None,
             channel_id: self.snippet.channel_id,

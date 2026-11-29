@@ -19,6 +19,7 @@ pub fn metadata() -> VideoMetadata {
         title: "Best Ranked Match 2026".into(),
         description: Some("A close Brawl Stars ranked match.".into()),
         uploader: Some("Player One".into()),
+        youtube_published_at: None,
         upload_date: Some("20260803".into()),
         channel: Some("Player One".into()),
         channel_id: Some("UC-test".into()),

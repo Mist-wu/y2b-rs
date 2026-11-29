@@ -438,6 +438,7 @@ impl Pipeline {
                 title: String::new(),
                 description: None,
                 uploader: None,
+                youtube_published_at: None,
                 upload_date: None,
                 channel: None,
                 channel_id: None,

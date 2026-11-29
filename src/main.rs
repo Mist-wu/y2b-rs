@@ -82,6 +82,18 @@ enum Cmd {
 }
 #[derive(Subcommand)]
 enum MaintenanceCmd {
+    /// 持久登记已核实的全局故障窗口，按 YouTube 原始发布时间过滤。
+    RecordIncident {
+        #[arg(long)]
+        database: PathBuf,
+        #[arg(long)]
+        start: chrono::DateTime<Utc>,
+        #[arg(long)]
+        end: chrono::DateTime<Utc>,
+        /// 本次故障已明确授权投稿的视频 ID。
+        #[arg(long)]
+        keep_video: Vec<String>,
+    },
     /// 原子获取带租约的维护锁。
     Acquire {
         #[arg(long, value_name = "PATH")]
@@ -223,6 +235,15 @@ enum WebSubCmd {
 
 fn run_maintenance_command(command: &MaintenanceCmd) -> Result<()> {
     match command {
+        MaintenanceCmd::RecordIncident {
+            database,
+            start,
+            end,
+            keep_video,
+        } => {
+            Database::open_existing(database)?.record_incident(*start, *end, keep_video)?;
+            println!("已登记投稿过滤窗口 [{start}, {end})");
+        }
         MaintenanceCmd::Acquire {
             database,
             owner,
@@ -727,7 +748,10 @@ async fn check_auth(config: &Config, db: &Database) -> Result<()> {
 }
 
 fn record_auth_results(db: &Database, youtube: Result<()>, bilibili: Result<()>) -> Result<()> {
-    let checked_at = chrono::Utc::now().to_rfc3339();
+    let now = Utc::now();
+    db.observe_probe("youtube", youtube.is_ok(), now)?;
+    db.observe_probe("bilibili", bilibili.is_ok(), now)?;
+    let checked_at = now.to_rfc3339();
     let youtube_status = match &youtube {
         Ok(()) => format!("ok {checked_at}"),
         Err(error) => format!("failed: {error:#}"),

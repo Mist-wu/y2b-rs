@@ -776,6 +776,14 @@ impl Pipeline {
         let (meta, peak, duration) = match monitor.fetch_metadata(&job.url).await {
             Ok(result) => result,
             Err(error) => {
+                let detail = format!("{error:#}");
+                if detail.contains("n challenge solving failed")
+                    && (detail.contains("Requested format is not available")
+                        || detail.contains("No video formats found"))
+                {
+                    self.db
+                        .observe_probe("youtube", false, chrono::Utc::now())?;
+                }
                 // 直播/预约内容不是故障，单独标记为 deferred 便于审计区分。
                 let status = if is_live_content_pending(&error) {
                     "deferred"
@@ -788,6 +796,20 @@ impl Pipeline {
             }
         };
         stage.finish("completed", duration, peak, None)?;
+        let published = job.published_at.or_else(|| {
+            meta.timestamp
+                .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+        });
+        if let Some(reason) = self.db.publication_block(&job.video_id, published)? {
+            self.db.update_claimed_job_status(
+                &job.id,
+                PREPARE_CLAIM_KIND,
+                JobStatus::Paused,
+                Some(reason),
+                true,
+            )?;
+            return Ok(());
+        }
         self.db.update_job_metadata(
             &job.id,
             &meta.title,

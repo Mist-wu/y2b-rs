@@ -221,6 +221,9 @@ pub struct VideoMetadata {
     pub description: Option<String>,
     pub uploader: Option<String>,
     pub upload_date: Option<String>,
+    /// Data API snippet.publishedAt，独立于直播实际开始时间。
+    #[serde(default)]
+    pub youtube_published_at: Option<DateTime<Utc>>,
     pub channel: Option<String>,
     pub channel_id: Option<String>,
     pub timestamp: Option<i64>,
@@ -269,6 +272,7 @@ mod tests {
             title: "x".into(),
             description: None,
             uploader: None,
+            youtube_published_at: None,
             upload_date: None,
             channel: None,
             channel_id: None,

@@ -405,6 +405,26 @@ impl Database {
         if maintenance_hold_active {
             return Ok(None);
         }
+        // 使用同一个写事务核对发布时间和创建投稿 attempt，封住准备后才登记窗口的竞态。
+        let candidate:Option<(String,Option<String>,Option<i64>)>=tx.query_row(
+            "SELECT video_id,published_at,json_extract(source_metadata_json,'$.timestamp') FROM jobs WHERE id=? AND status IN ('ready_to_upload','upload_retry_wait')",
+            [id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        let Some((video, published, metadata_time)) = candidate else {
+            return Ok(None);
+        };
+        let published = published
+            .as_deref()
+            .map(str::parse::<DateTime<Utc>>)
+            .transpose()?
+            .or_else(|| metadata_time.and_then(|t| DateTime::from_timestamp(t, 0)));
+        if let Some(reason) = super::incidents::publication_block(&tx, &video, published)? {
+            tx.execute(
+                "UPDATE jobs SET status='paused',error=?,updated_at=? WHERE id=?",
+                params![reason, now_text, id],
+            )?;
+            tx.commit()?;
+            return Ok(None);
+        }
         let deadline: Option<String> = tx
             .query_row(
                 "SELECT value FROM settings WHERE key=?",

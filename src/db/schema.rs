@@ -566,6 +566,14 @@ impl Database {
         tx.commit()?;
         // v24 单独成事务：旧时间文本规范化失败时回滚，已提交的 v23 结构保持不变。
         normalize_sql_timestamps(&mut connection)?;
+        let tx = connection.transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS upload_incidents(
+            source TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER,
+            keep_videos TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(source,start_ms),
+            CHECK(end_ms IS NULL OR end_ms>=start_ms));
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_open_upload_incident ON upload_incidents(source) WHERE end_ms IS NULL;
+            INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(25,CURRENT_TIMESTAMP);")?;
+        tx.commit()?;
         Ok(())
     }
 

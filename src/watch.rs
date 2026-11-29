@@ -13,6 +13,7 @@ const HISTORY_RETENTION_DAYS: i64 = 30;
 type CriticalTaskResult = (&'static str, Result<()>);
 
 pub(super) async fn watch(config_path: &Path, config: Config, db: Database) -> Result<()> {
+    db.watch_started(Utc::now())?;
     let recovered = db.recover_incomplete_jobs()?;
     if recovered > 0 {
         tracing::warn!(count = recovered, "已恢复服务重启前的未完成任务");
@@ -55,7 +56,8 @@ pub(super) async fn watch(config_path: &Path, config: Config, db: Database) -> R
         let websub_db = db.clone();
         tasks.spawn(async move { ("WebSub", websub::run(websub_config, websub_db).await) });
     }
-    supervise_watch(tasks, schedule_loop(config_path, &config, &db)).await
+    supervise_watch(tasks, schedule_loop(config_path, &config, &db)).await?;
+    db.watch_stopped(Utc::now())
 }
 
 /// scheduler 在前台接收 Ctrl-C；其余关键循环进入 JoinSet。任何循环先结束（包括
@@ -108,6 +110,8 @@ async fn gate_loop(monitor: Monitor) {
 
 /// 每秒推进准备/上传队列，并在 Ctrl-C 时收尾。
 async fn schedule_loop(config_path: &Path, config: &Config, db: &Database) -> Result<()> {
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(30));
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut scheduler_tick = tokio::time::interval(Duration::from_secs(1));
     scheduler_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut prepare_worker: Option<tokio::task::JoinHandle<()>> = None;
@@ -117,6 +121,7 @@ async fn schedule_loop(config_path: &Path, config: &Config, db: &Database) -> Re
     let outcome = loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break Ok(()),
+            _ = heartbeat.tick() => db.watch_heartbeat(Utc::now())?,
             _ = scheduler_tick.tick() => {
                 reap_worker(&mut prepare_worker, "准备工作线程").await;
                 reap_worker(&mut upload_worker, "上传工作线程").await;
@@ -258,11 +263,20 @@ async fn discovery_loop(monitor: Monitor, poll_seconds: u64, reconcile_hours: u6
 async fn maintenance_loop(config: Config, db: Database) {
     let mut backup_tick = tokio::time::interval(Duration::from_secs(6 * 3600));
     backup_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut recovery_tick = tokio::time::interval(Duration::from_secs(300));
+    recovery_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    recovery_tick.tick().await;
     let mut auth_tick = tokio::time::interval(Duration::from_secs(24 * 3600));
     auth_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             _ = backup_tick.tick() => run_backup_and_prune(&config, &db).await,
+            _ = recovery_tick.tick() => {
+                if let Err(e) = async {
+                    if db.auth_incident_open()? { check_auth(&config,&db).await?; }
+                    anyhow::Ok(())
+                }.await { tracing::warn!(error=%e,"故障恢复探测失败"); }
+            }
             _ = auth_tick.tick() => {
                 if let Err(e) = check_auth(&config, &db).await {
                     tracing::error!(error = %e, "认证检查失败");

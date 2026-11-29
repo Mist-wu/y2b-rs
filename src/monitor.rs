@@ -1065,7 +1065,9 @@ impl Monitor {
                 video_id: &meta.id,
                 url: &meta.url,
                 title: Some(&meta.title),
-                published: None,
+                published: meta
+                    .timestamp
+                    .and_then(|t| DateTime::<Utc>::from_timestamp(t, 0)),
                 updated: None,
                 transfer_mode,
             })?
@@ -1308,10 +1310,7 @@ impl Monitor {
             }
             let link = canonical_youtube_video_url(video_id)?;
             let title = e.get("title").and_then(Value::as_str);
-            let timestamp = e
-                .get("timestamp")
-                .or_else(|| e.get("release_timestamp"))
-                .and_then(Value::as_i64);
+            let timestamp = e.get("timestamp").and_then(Value::as_i64);
             if matches!(reconcile_after_baseline(baseline, timestamp), Some(false)) {
                 break;
             }
@@ -1479,8 +1478,8 @@ impl Monitor {
         }
         let mut added = 0;
         for e in feed.entries {
-            let published = e.published.or(e.updated);
-            if enqueue && baseline.is_some() && published <= baseline {
+            let published = e.published;
+            if enqueue && published.is_some() && baseline.is_some() && published <= baseline {
                 continue;
             }
             let video_id = e.id.strip_prefix("yt:video:").unwrap_or(&e.id).to_string();
@@ -1723,9 +1722,14 @@ impl Monitor {
         }
 
         let published_at = metadata
-            .timestamp
-            .and_then(|value| DateTime::<Utc>::from_timestamp(value, 0))
-            .or(candidate.published_at);
+            .youtube_published_at
+            .or(candidate.published_at)
+            .or_else(|| {
+                metadata
+                    .timestamp
+                    .filter(|_| metadata.live_status.as_deref() != Some("was_live"))
+                    .and_then(|t| DateTime::from_timestamp(t, 0))
+            });
         if let Some(channel_id) = candidate.channel_id
             && let Some(baseline) = self.db.channel_baseline(channel_id)?
         {
@@ -1901,6 +1905,7 @@ impl Monitor {
                     .or_else(|| v.get("channel"))
                     .and_then(Value::as_str)
                     .map(str::to_string),
+                youtube_published_at: None,
                 upload_date: v
                     .get("upload_date")
                     .and_then(Value::as_str)

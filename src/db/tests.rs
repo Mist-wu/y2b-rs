@@ -49,6 +49,7 @@ fn source_metadata() -> crate::model::VideoMetadata {
         title: "Ready video".into(),
         description: Some("description".into()),
         uploader: Some("uploader".into()),
+        youtube_published_at: None,
         upload_date: Some("20260804".into()),
         channel: Some("channel".into()),
         channel_id: Some("UC-ready".into()),
@@ -2972,7 +2973,7 @@ fn legacy_timestamp_text_normalizes_before_lease_and_retry_sql() {
         subtitle_future = subtitle("sub-future", "BV1future111", "2026-06-15T06:00:00-07:00");
         subtitle_past = subtitle("sub-past", "BV1past11111", "2026-06-15 11:00:00");
         db.conn()
-            .execute("DELETE FROM schema_migrations WHERE version=24", [])
+            .execute("DELETE FROM schema_migrations WHERE version>=24", [])
             .unwrap();
     }
 
@@ -3102,7 +3103,7 @@ fn legacy_timestamp_text_normalizes_before_lease_and_retry_sql() {
             )
             .unwrap();
         db.conn()
-            .execute("DELETE FROM schema_migrations WHERE version=24", [])
+            .execute("DELETE FROM schema_migrations WHERE version>=24", [])
             .unwrap();
     }
     let db = Database::open(&cross_path).unwrap();
@@ -3138,7 +3139,7 @@ fn invalid_legacy_timestamp_rolls_back_without_looking_expired() {
             )
             .unwrap();
         db.conn()
-            .execute("DELETE FROM schema_migrations WHERE version=24", [])
+            .execute("DELETE FROM schema_migrations WHERE version>=24", [])
             .unwrap();
     }
     let error = match Database::open(&path) {
@@ -3184,7 +3185,7 @@ fn invalid_legacy_timestamp_rolls_back_without_looking_expired() {
         )
         .unwrap();
     assert_eq!(stored, "2026-06-15T19:30:00.000Z");
-    assert_eq!(db.schema_version().unwrap(), 24);
+    assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
 }
 
 #[test]
@@ -3288,4 +3289,119 @@ fn same_millisecond_upload_attempts_reconcile_by_id() {
     assert_eq!(still_uncertain, 2);
     let started = db.uncertain_upload_started_at(&ambiguous_id).unwrap_err();
     assert!(started.to_string().contains("无法区分"));
+}
+
+#[test]
+fn publication_window_survives_reopen_and_checks_late_arrivals_and_ready_uploads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("windows.db");
+    let start: DateTime<Utc> = "2026-01-01T00:00:00Z".parse().unwrap();
+    let end = start + chrono::Duration::hours(2);
+    let db = Database::open(&path).unwrap();
+    let id = maintenance_test_job(&db, "old-ready");
+    db.conn()
+        .execute(
+            "UPDATE jobs SET status='ready_to_upload',published_at=? WHERE id=?",
+            params![start.to_rfc3339(), id],
+        )
+        .unwrap();
+    db.observe_probe("youtube", false, start).unwrap();
+    db.observe_probe("youtube", false, start + chrono::Duration::minutes(1))
+        .unwrap();
+    drop(db);
+    let db = Database::open(&path).unwrap();
+    assert!(db.auth_incident_open().unwrap());
+    db.observe_probe("youtube", true, end).unwrap();
+    for (video, published, state) in [
+        (
+            "before",
+            Some(start - chrono::Duration::milliseconds(1)),
+            GateState::Promoted,
+        ),
+        ("start", Some(start), GateState::Rejected),
+        (
+            "inside",
+            Some(end - chrono::Duration::milliseconds(1)),
+            GateState::Rejected,
+        ),
+        ("end", Some(end), GateState::Promoted),
+        ("unknown", None, GateState::Deferred),
+    ] {
+        db.insert_video_candidate(NewVideoCandidate {
+            video_id: video,
+            channel_id: None,
+            url: "https://example.com",
+            title: None,
+            published_at: published,
+            source: CandidateSource::Websub,
+        })
+        .unwrap();
+        let candidate = db.get_video_candidate(video).unwrap().unwrap();
+        assert_eq!(
+            db.promote_video_candidate(&candidate, None, published)
+                .unwrap(),
+            state == GateState::Promoted
+        );
+        assert_eq!(
+            db.get_video_candidate(video).unwrap().unwrap().gate_state,
+            state
+        );
+        assert_eq!(
+            db.get_job_by_video_id(video).unwrap().is_some(),
+            state == GateState::Promoted
+        );
+    }
+    assert!(db.begin_prepared_upload(&id).unwrap().is_none());
+    assert_eq!(db.get_job(&id).unwrap().unwrap().status, JobStatus::Paused);
+    assert_eq!(
+        db.conn()
+            .query_row("SELECT COUNT(*) FROM upload_attempts", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn downtime_and_explicit_exceptions_are_scoped_to_their_own_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("outage.db")).unwrap();
+    let at: DateTime<Utc> = "2026-01-01T00:00:00Z".parse().unwrap();
+    let end = at + chrono::Duration::hours(1);
+    let keep = "abcdefghijk";
+    db.record_incident(at, end, &[keep.into()]).unwrap();
+    assert!(db.publication_block(keep, Some(at)).unwrap().is_none());
+    assert!(db.publication_block("other", Some(at)).unwrap().is_some());
+    db.watch_heartbeat(at).unwrap();
+    db.watch_heartbeat(end).unwrap();
+    assert!(db.publication_block(keep, Some(at)).unwrap().is_some());
+    assert!(db.publication_block(keep, Some(end)).unwrap().is_none());
+}
+
+#[test]
+fn only_a_crash_or_extended_gap_creates_a_restart_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("restart.db")).unwrap();
+    let start: DateTime<Utc> = "2026-01-01T00:00:00Z".parse().unwrap();
+    let at = |seconds| start + chrono::Duration::seconds(seconds);
+    db.watch_started(at(0)).unwrap();
+    db.watch_stopped(at(10)).unwrap();
+    db.watch_started(at(15)).unwrap();
+    assert!(
+        db.publication_block("video", Some(at(12)))
+            .unwrap()
+            .is_none()
+    );
+    db.watch_heartbeat(at(30)).unwrap();
+    db.watch_started(at(40)).unwrap();
+    assert!(
+        db.publication_block("video", Some(at(35)))
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        db.publication_block("video", Some(at(40)))
+            .unwrap()
+            .is_none()
+    );
 }

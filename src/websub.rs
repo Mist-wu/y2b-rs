@@ -531,7 +531,7 @@ fn parse_atom_notification(
                 video_id,
                 url,
                 title: entry.title.map(|title| title.content),
-                published_at: entry.published.or(entry.updated),
+                published_at: entry.published,
             })
         })
         .collect())
