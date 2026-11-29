@@ -141,6 +141,8 @@ yt-dlp -v --simulate 'https://www.youtube.com/watch?v=VIDEO_ID' 2>&1 \
 
 ## 备份与恢复
 
+生产故障修复或重启前，按[故障记录与积压视频处理](incidents.md)确定故障时间窗口和待投稿任务范围。
+
 在线备份每 6 小时一次，保留 4 个小时备份、7 个日备份、4 个周备份。`deploy-app.sh` 每次迁移前还会在 `backups/deploy/` 自动生成并验证专用快照；手工迁移前先执行一次 `y2b backup`。恢复要用与备份兼容的完整 release，不能只替换数据库或二进制——schema 对不上服务起不来。
 
 1. 记录备份时间、来源 schema 和对应 release；用唯一 owner 获取 maintenance hold，并通过带同一 `--owner` 的 status 确认全部 blockers 为空，而不只是查看 `uploading`／运行中的 stage。保留当前数据库与整套 release 作为成对回退点。
