@@ -20,6 +20,16 @@ pub(super) async fn watch(config_path: &Path, config: Config, db: Database) -> R
     }
     let monitor = Monitor::new(config.clone(), db.clone())?;
     let mut tasks = tokio::task::JoinSet::<CriticalTaskResult>::new();
+    tasks.spawn({
+        let cfg = config.clone();
+        let database = db.clone();
+        async move {
+            (
+                "download doctor",
+                super::download_doctor::run(cfg, database).await,
+            )
+        }
+    });
     tasks.spawn(async move {
         discovery_loop(
             monitor,

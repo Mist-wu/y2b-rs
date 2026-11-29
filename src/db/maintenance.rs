@@ -236,6 +236,15 @@ impl Database {
             )?,
         );
 
+        push_maintenance_blocker(
+            &mut blockers,
+            "download_probe",
+            query_text_rows(
+                &connection,
+                "SELECT value FROM settings WHERE key='download.probe_lease' AND value>?",
+                [&now_text],
+            )?,
+        );
         let hold_record = connection
             .query_row(
                 "SELECT owner,reason,acquired_at,heartbeat_at,expires_at \

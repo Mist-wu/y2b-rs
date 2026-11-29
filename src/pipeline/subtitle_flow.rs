@@ -670,7 +670,7 @@ impl Pipeline {
 
         // 先做一次有界的元数据查询，再只下载选中的单条轨道。不能直接使用
         // `en.*`：它会匹配所有“英文源翻译成其他语言”的自动字幕。
-        let mut probe = ytdlp_command(&self.config.youtube);
+        let mut probe = ytdlp_command(&self.config.youtube, &self.db)?;
         probe.args([
             "--print",
             SUBTITLE_TRACKS_TEMPLATE,
@@ -703,7 +703,7 @@ impl Pipeline {
             return Ok(None);
         };
 
-        let mut download = ytdlp_command(&self.config.youtube);
+        let mut download = ytdlp_command(&self.config.youtube, &self.db)?;
         download.args(subtitle_download_args(&track));
         download
             .arg("-o")

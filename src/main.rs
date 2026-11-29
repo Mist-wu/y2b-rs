@@ -1,3 +1,4 @@
+mod download_doctor;
 mod watch;
 
 use anyhow::{Context, Result};

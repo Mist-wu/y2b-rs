@@ -3405,3 +3405,80 @@ fn only_a_crash_or_extended_gap_creates_a_restart_window() {
             .is_none()
     );
 }
+
+#[test]
+fn download_outage_requires_two_channels_and_confirmation_and_survives_restart() {
+    use super::download_repair::{DownloadProfile, DownloadStage, FailureSample};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("outage.db");
+    let db = Database::open(&path).unwrap();
+    let now = Utc::now();
+    let fail = |channel, minutes| {
+        db.note_download_failure(
+            DownloadStage::Prepare,
+            FailureSample {
+                channel,
+                video: "abcdefghijk".into(),
+                parser: channel == 1,
+                at: now - chrono::Duration::minutes(minutes),
+            },
+        )
+        .unwrap()
+    };
+    fail(1, 25);
+    fail(2, 6);
+    fail(2, 5);
+    assert!(!db.download_repair_pending().unwrap());
+    db.reset_download_streak(DownloadStage::Prepare).unwrap();
+    fail(1, 3);
+    assert!(!db.download_repair_pending().unwrap());
+    fail(2, 2);
+    assert!(db.download_repair_pending().unwrap());
+    assert!(!db.download_paused().unwrap());
+    let job = maintenance_test_job(&db, "outage-test");
+    assert!(db.acquire_maintenance_hold("deploy", "test", 60).unwrap());
+    assert!(db.claim_download_repair(now).unwrap().is_none());
+    db.release_maintenance_hold("deploy").unwrap();
+    let lease = db.claim_download_repair(now).unwrap().unwrap();
+    assert!(db.claim_download_repair(now).unwrap().is_none());
+    assert!(lease.request.sample.parser);
+    assert!(!lease.confirmed);
+    assert_maintenance_blocker(&db.maintenance_status(None).unwrap(), "download_probe", "");
+    db.confirm_download_repair(&lease).unwrap();
+    assert!(db.claim_prepare_job(&job).unwrap().is_none());
+    db.finish_download_repair(&lease, None, "waiting", false)
+        .unwrap();
+    assert!(db.maintenance_status(None).unwrap().idle);
+    drop(db);
+    let db = Database::open(&path).unwrap();
+    assert!(db.download_paused().unwrap());
+    assert!(db.claim_download_repair(now).unwrap().is_none());
+    let next = db
+        .claim_download_repair(now + chrono::Duration::minutes(6))
+        .unwrap()
+        .unwrap();
+    assert!(next.confirmed);
+    assert!(
+        db.finish_download_repair(&lease, None, "stale", true)
+            .is_err()
+    );
+    let mut profile = DownloadProfile {
+        family: Some(6),
+        family_until: Some(now + chrono::Duration::hours(6)),
+        digest: None,
+    };
+    db.finish_download_repair(&next, Some(&profile), "verified", true)
+        .unwrap();
+    assert!(!db.download_paused().unwrap());
+    assert_eq!(db.download_profile().unwrap().effective_family(), Some(6));
+    assert!(db.claim_prepare_job(&job).unwrap().is_some());
+    assert!(
+        db.publication_block("another", Some(now - chrono::Duration::minutes(2)))
+            .unwrap()
+            .is_some()
+    );
+    profile.family_until = Some(now);
+    assert_eq!(profile.effective_family(), None);
+    profile.digest = Some("../other".into());
+    assert!(profile.executable("/bin/yt-dlp").is_err());
+}

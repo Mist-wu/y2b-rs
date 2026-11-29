@@ -96,6 +96,7 @@ for resource in \
   "$root_dir/pi/brawl-stars-glossary.json" \
   "$root_dir/Cargo.lock" \
   "$root_dir/deploy/y2b-watch.service" \
+  "$root_dir/deploy/download-doctor.py" \
   "$root_dir/deploy/restore.sh" \
   "$root_dir/deploy/service-health.sh" \
   "$root_dir/deploy/install-ytdlp-pot-provider.sh" \
@@ -497,6 +498,7 @@ for script in bootstrap-server.sh deploy-app.sh install-ytdlp-pot-provider.sh re
   install -m 0755 "$root_dir/deploy/$script" "$staging_dir/deploy/$script"
 done
 install -m 0755 "$root_dir/deploy/y2b-set-deepseek-key.py" "$staging_dir/deploy/y2b-set-deepseek-key.py"
+install -m 0644 "$root_dir/deploy/download-doctor.py" "$staging_dir/deploy/download-doctor.py"
 install -m 0644 "$root_dir/deploy/y2b-watch.service" "$staging_dir/deploy/y2b-watch.service"
 "$mv_cmd" -- "$staging_dir" "$release_dir"
 release_created=true

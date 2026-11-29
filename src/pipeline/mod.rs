@@ -4,9 +4,13 @@
 //! 负责字幕获取/分句/翻译，`publication` 负责投稿元数据，`upload` 负责 biliup
 //! 与投稿窗口，`cc` 负责中文 CC 字幕补交。
 use crate::config::Config;
+use crate::db::download_repair::DownloadStage;
 use crate::db::{Database, PREPARE_CLAIM_KIND};
 use crate::model::{Job, JobStatus, PreparedUpload, TransferMode, VideoMetadata};
 use crate::monitor::{Monitor, exceeds_duration_limit, is_live_content_pending, ytdlp_command};
+use crate::monitor::{
+    YoutubeDownloadError, is_permanently_unavailable_source, note_youtube_failure,
+};
 use crate::process::run_monitored;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -480,25 +484,6 @@ fn classify_prepare_failure(error: &anyhow::Error) -> PrepareFailureClass {
     }
 }
 
-/// yt-dlp 对已删除、私享或因账号终止而永久不可用的视频会返回稳定错误。
-/// 这些状态不会因数分钟退避而恢复，继续下载只会制造多条相同失败记录。
-fn is_permanently_unavailable_source(error: &anyhow::Error) -> bool {
-    const PERMANENT_MARKERS: &[&str] = &[
-        "has been removed by the uploader",
-        "This video has been removed",
-        "Private video",
-        "This video is private",
-        "account associated with this video has been terminated",
-        "This video is no longer available",
-    ];
-    error.chain().any(|cause| {
-        let message = cause.to_string();
-        PERMANENT_MARKERS
-            .iter()
-            .any(|marker| message.contains(marker))
-    })
-}
-
 impl StageGuard {
     fn start(
         db: &Database,
@@ -655,6 +640,18 @@ impl Pipeline {
             if !self.db.owns_job_claim(&job.id, PREPARE_CLAIM_KIND)? {
                 return result;
             }
+            if e.downcast_ref::<YoutubeDownloadError>().is_some()
+                && self.db.download_repair_pending()?
+            {
+                self.db.defer_claimed_job_retry(
+                    &job.id,
+                    PREPARE_CLAIM_KIND,
+                    JobStatus::RetryWait,
+                    "下载诊断中，保留剩余重试次数",
+                    300,
+                )?;
+                return result;
+            }
             // 直播内容尚未就绪时保留原任务并定时复查：同一个 video_id 已有任务
             // 后，频道轮询不会重复创建，直接终结会让它永远无法在回放就绪后恢复。
             // 时长超限才是永久终结；401/402 则暂停当前任务并打开进程级熔断。
@@ -776,14 +773,6 @@ impl Pipeline {
         let (meta, peak, duration) = match monitor.fetch_metadata(&job.url).await {
             Ok(result) => result,
             Err(error) => {
-                let detail = format!("{error:#}");
-                if detail.contains("n challenge solving failed")
-                    && (detail.contains("Requested format is not available")
-                        || detail.contains("No video formats found"))
-                {
-                    self.db
-                        .observe_probe("youtube", false, chrono::Utc::now())?;
-                }
                 // 直播/预约内容不是故障，单独标记为 deferred 便于审计区分。
                 let status = if is_live_content_pending(&error) {
                     "deferred"
@@ -792,7 +781,13 @@ impl Pipeline {
                 };
                 let elapsed = stage.elapsed_ms();
                 stage.finish(status, elapsed, 0, Some(&error.to_string()))?;
-                return Err(error);
+                return Err(note_youtube_failure(
+                    &self.db,
+                    DownloadStage::Prepare,
+                    job.channel_id,
+                    &job.video_id,
+                    error,
+                )?);
             }
         };
         stage.finish("completed", duration, peak, None)?;
@@ -1114,7 +1109,7 @@ impl Pipeline {
         remove_raw_video_outputs(work, video_id)?;
         let mut stage = StageGuard::start(&self.db, job_id, "video_download", None, None, None)?;
         let mut output_guard = DownloadOutputGuard::new(work, video_id);
-        let mut cmd = ytdlp_command(&self.config.youtube);
+        let mut cmd = ytdlp_command(&self.config.youtube, &self.db)?;
         let format = download_format_selector(
             meta,
             self.config.youtube.max_pixels,
@@ -1137,7 +1132,19 @@ impl Pipeline {
             Ok(out) => out,
             Err(error) => {
                 let elapsed = stage.elapsed_ms();
-                return Err(stage.fail(error, elapsed, 0)).context("下载 YouTube 原片失败");
+                let error = stage.fail(error, elapsed, 0);
+                let error = if let Some(job) = self.db.get_job(job_id)? {
+                    note_youtube_failure(
+                        &self.db,
+                        DownloadStage::Prepare,
+                        job.channel_id,
+                        &job.video_id,
+                        error,
+                    )?
+                } else {
+                    error
+                };
+                return Err(error).context("下载 YouTube 原片失败");
             }
         };
         let Some(path) = find_video(work, video_id) else {
@@ -1155,6 +1162,7 @@ impl Pipeline {
             let elapsed = stage.elapsed_ms();
             return Err(stage.fail(error, elapsed, out.peak_rss_kib));
         }
+        self.db.reset_download_streak(DownloadStage::Prepare)?;
         output_guard.disarm();
         stage.finish(
             "completed",

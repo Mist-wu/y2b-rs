@@ -1,0 +1,247 @@
+use super::{rows::format_timestamp, *};
+use serde::{Deserialize, Serialize};
+
+const WORK: &str = "download.repair";
+#[derive(Clone, Copy)]
+pub enum DownloadStage {
+    Gate,
+    Prepare,
+}
+
+impl DownloadStage {
+    fn streak_key(self) -> &'static str {
+        match self {
+            Self::Gate => "download.gate_streak",
+            Self::Prepare => "download.streak",
+        }
+    }
+}
+pub const PROFILE: &str = "download.profile";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FailureSample {
+    pub channel: i64,
+    pub video: String,
+    pub parser: bool,
+    pub at: DateTime<Utc>,
+}
+
+#[derive(Default, Debug, Serialize, Deserialize)]
+pub struct DownloadProfile {
+    pub family: Option<u8>,
+    pub digest: Option<String>,
+    pub family_until: Option<DateTime<Utc>>,
+}
+
+impl DownloadProfile {
+    pub fn effective_family(&self) -> Option<u8> {
+        self.family
+            .filter(|_| self.family_until.is_some_and(|end| end > Utc::now()))
+    }
+
+    pub fn executable(&self, base: &str) -> Result<std::path::PathBuf> {
+        anyhow::ensure!(
+            matches!(self.family, None | Some(4 | 6)),
+            "无效的下载地址族"
+        );
+        let Some(hash) = &self.digest else {
+            return Ok(base.into());
+        };
+        anyhow::ensure!(
+            hash.len() == 64
+                && hash
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+            "无效的下载器摘要"
+        );
+        Ok(Path::new(base)
+            .parent()
+            .context("yt-dlp 缺少父目录")?
+            .join(".y2b-yt-dlp")
+            .join(hash)
+            .join("yt-dlp"))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct RepairRequest {
+    pub first: DateTime<Utc>,
+    pub sample: FailureSample,
+}
+
+pub struct RepairLease {
+    pub request: RepairRequest,
+    pub confirmed: bool,
+    deadline: String,
+}
+
+impl Database {
+    pub fn download_profile(&self) -> Result<DownloadProfile> {
+        Ok(self
+            .get_setting(PROFILE)?
+            .map(|v| serde_json::from_str(&v))
+            .transpose()?
+            .unwrap_or_default())
+    }
+
+    pub fn download_repair_pending(&self) -> Result<bool> {
+        Ok(self.get_setting(WORK)?.is_some())
+    }
+
+    pub fn download_paused(&self) -> Result<bool> {
+        Ok(self.conn().query_row("SELECT EXISTS(SELECT 1 FROM upload_incidents WHERE source='download' AND end_ms IS NULL)", [], |r|r.get(0))?)
+    }
+
+    pub fn reset_download_streak(&self, stage: DownloadStage) -> Result<()> {
+        self.conn()
+            .execute("DELETE FROM settings WHERE key=?", [stage.streak_key()])?;
+        Ok(())
+    }
+
+    pub fn note_download_failure(&self, stage: DownloadStage, sample: FailureSample) -> Result<()> {
+        let mut c = self.conn();
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let previous: Option<String> = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key=?",
+                [stage.streak_key()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let previous = previous
+            .map(|s| serde_json::from_str::<FailureSample>(&s))
+            .transpose()?
+            .filter(|p| p.at <= sample.at && sample.at - p.at <= chrono::Duration::minutes(15));
+        let now = format_timestamp(sample.at);
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?)",
+            [WORK],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(());
+        }
+        if let Some(first) = previous
+            && first.channel != sample.channel
+        {
+            let request = RepairRequest {
+                first: first.at,
+                sample: if first.parser && !sample.parser {
+                    first
+                } else {
+                    sample
+                },
+            };
+            let inserted = tx.execute(
+                "INSERT OR IGNORE INTO settings(key,value,updated_at) VALUES(?,?,?)",
+                params![WORK, serde_json::to_string(&request)?, now],
+            )?;
+            if inserted == 1 {
+                tx.execute("INSERT INTO events(level,message,created_at) VALUES('warn','跨频道下载连续失败，已安排样本探测',?)",[&now])?;
+                tracing::warn!("跨频道下载连续失败，已安排样本探测");
+            }
+            tx.execute(
+                "DELETE FROM settings WHERE key IN (?,?)",
+                [
+                    DownloadStage::Gate.streak_key(),
+                    DownloadStage::Prepare.streak_key(),
+                ],
+            )?;
+        } else {
+            tx.execute("INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",params![stage.streak_key(),serde_json::to_string(&sample)?,now])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn claim_download_repair(&self, now: DateTime<Utc>) -> Result<Option<RepairLease>> {
+        if !self.download_repair_pending()? {
+            return Ok(None);
+        }
+        let deadline = format_timestamp(now + chrono::Duration::minutes(20));
+        let mut connection = self.conn();
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let value: Option<String> = tx
+            .query_row(
+                "UPDATE settings SET updated_at=?1 WHERE key=?2 AND updated_at<=?3
+             AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE expires_at>?3) RETURNING value",
+                params![deadline, WORK, format_timestamp(now)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(value) = value else {
+            return Ok(None);
+        };
+        let request = serde_json::from_str(&value)?;
+        let confirmed = tx.query_row("SELECT EXISTS(SELECT 1 FROM upload_incidents WHERE source='download' AND end_ms IS NULL)", [], |r|r.get(0))?;
+        tx.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('download.probe_lease',?1,?1)", [&deadline])?;
+        tx.commit()?;
+        Ok(Some(RepairLease {
+            request,
+            confirmed,
+            deadline,
+        }))
+    }
+
+    pub fn confirm_download_repair(&self, lease: &RepairLease) -> Result<()> {
+        let mut connection = self.conn();
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let n = tx.execute("INSERT INTO upload_incidents(source,start_ms) SELECT 'download',? FROM settings WHERE key=? AND updated_at=?",params![lease.request.first.timestamp_millis(),WORK,lease.deadline])?;
+        anyhow::ensure!(n == 1, "下载诊断租约已变化");
+        tx.execute("INSERT INTO events(level,message,created_at) VALUES('error','下载探测确认故障，暂停领取下载任务',?)",[format_timestamp(Utc::now())])?;
+        tx.commit()?;
+        tracing::error!("下载探测确认故障，暂停领取下载任务");
+        Ok(())
+    }
+
+    /// 在同一事务中切换后续下载所用的配置、关窗并重新开放队列。
+    pub fn finish_download_repair(
+        &self,
+        lease: &RepairLease,
+        profile: Option<&DownloadProfile>,
+        message: &str,
+        success: bool,
+    ) -> Result<()> {
+        let mut c = self.conn();
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = Utc::now();
+        let n = if success {
+            tx.execute(
+                "DELETE FROM settings WHERE key=? AND updated_at=?",
+                params![WORK, lease.deadline],
+            )?
+        } else {
+            tx.execute(
+                "UPDATE settings SET updated_at=? WHERE key=? AND updated_at=?",
+                params![
+                    format_timestamp(now + chrono::Duration::minutes(5)),
+                    WORK,
+                    lease.deadline
+                ],
+            )?
+        };
+        anyhow::ensure!(n == 1, "下载诊断租约已变化");
+        tx.execute(
+            "DELETE FROM settings WHERE key='download.probe_lease' AND value=?",
+            [&lease.deadline],
+        )?;
+        if success {
+            if let Some(p) = profile {
+                tx.execute("INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",params![PROFILE,serde_json::to_string(p)?,format_timestamp(now)])?;
+            }
+            tx.execute(
+                "UPDATE upload_incidents SET end_ms=? WHERE source='download' AND end_ms IS NULL",
+                [now.timestamp_millis()],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO events(level,message,created_at) VALUES(?,?,?)",
+            params![
+                if success { "info" } else { "warn" },
+                message,
+                format_timestamp(now)
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}

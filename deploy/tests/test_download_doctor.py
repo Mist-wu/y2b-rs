@@ -1,0 +1,74 @@
+import hashlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+spec = importlib.util.spec_from_file_location("doctor", Path(__file__).resolve().parents[1] / "download-doctor.py")
+doctor = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(doctor)
+
+
+class DownloadDoctorTests(unittest.TestCase):
+    def diagnose(self, results, mode="repair", parser=False):
+        probe = Mock()
+        probe.sample.side_effect = lambda binary, family, url, captions=False: results.get(
+            (binary, family, url, captions), (False, False))
+        latest = Mock(return_value=("new", "a" * 64))
+        result = doctor.diagnose((mode, "base", "old", None, "control", "original", parser), probe, latest)
+        return result, probe.sample, latest
+
+    def test_healthy_control_and_original_do_not_check_github(self):
+        result, sample, latest = self.diagnose({
+            ("old", None, url, False): (True, False) for url in ("control", "original")
+        }, mode="confirm", parser=True)
+        self.assertEqual(result, {"outcome": "healthy"})
+        self.assertEqual(sample.call_count, 2)
+        latest.assert_not_called()
+
+    def test_route_needs_both_samples_on_one_family(self):
+        for family in (4, 6):
+            results = {("old", family, url, False): (True, False) for url in ("control", "original")}
+            result, sample, latest = self.diagnose(results)
+            self.assertEqual(result, {"outcome": "route", "family": family})
+            for route in (4, 6):
+                sample.assert_any_call("old", route, "control")
+            latest.assert_not_called()
+            results.pop(("old", family, "original", False))
+            self.assertEqual(self.diagnose(results)[0], {"outcome": "wait"})
+
+    def test_single_unavailable_video_does_not_open_window(self):
+        results = {("old", None, "control", False): (True, False)}
+        self.assertEqual(self.diagnose(results, mode="confirm")[0], {"outcome": "healthy"})
+        self.assertEqual(self.diagnose({}, mode="confirm")[0], {"outcome": "confirmed"})
+
+    def test_upgrade_requires_media_and_english_cues(self):
+        results = {("old", None, "original", False): (False, True)}
+        for url in ("control", "original"):
+            results["new", None, url, False] = (True, False)
+        self.assertEqual(self.diagnose(results)[0], {"outcome": "wait"})
+        results["new", None, "control", True] = (True, False)
+        self.assertEqual(self.diagnose(results)[0], {"outcome": "upgrade", "digest": "a" * 64})
+        results.pop(("new", None, "original", False))
+        self.assertEqual(self.diagnose(results)[0], {"outcome": "wait"})
+
+    def test_wrong_digest_never_creates_executable(self):
+        with tempfile.TemporaryDirectory() as work:
+            base = Path(work) / "yt-dlp"
+            binary = b"untrusted"
+            digest = hashlib.sha256(b"different").hexdigest()
+            release = {"tag_name": "2026.11.23", "assets": [{
+                "name": "yt-dlp_linux", "digest": "sha256:" + digest, "size": len(binary),
+                "browser_download_url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp_linux"}]}
+            with (patch.object(doctor.platform, "system", return_value="Linux"),
+                  patch.object(doctor.platform, "machine", return_value="x86_64"),
+                  patch.object(doctor.subprocess, "check_output", return_value="2026.10.26") as version,
+                  patch.object(doctor.urllib.request, "urlopen", side_effect=[
+                      io.BytesIO(json.dumps(release).encode()), io.BytesIO(binary)])):
+                with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                    doctor.newer_release(base, base)
+                self.assertEqual(version.call_count, 1)
+            self.assertFalse((base.parent / ".y2b-yt-dlp" / digest / "yt-dlp").exists())

@@ -1,0 +1,173 @@
+"""On-demand yt-dlp diagnostics. stdout is one JSON result, never downloader logs."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+
+def file_hash(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(256 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def release_version(tag):
+    if not re.fullmatch(r"20\d\d\.\d\d\.\d\d(?:\.\d+)?", tag):
+        raise ValueError("unsupported release tag")
+    return tuple(map(int, tag.split(".")))
+
+
+def newer_release(base, current):
+    if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
+        raise ValueError("automatic update requires Linux x86_64")
+    api = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
+    with urllib.request.urlopen(api, timeout=20) as response:
+        release = json.loads(response.read(1024 * 1024))
+    tag = release["tag_name"]
+    version = subprocess.check_output([current, "--version"], text=True).strip()
+    if release_version(tag) <= release_version(version):
+        return None
+    asset, = [a for a in release["assets"] if a["name"] == "yt-dlp_linux"]
+    url = f"https://github.com/yt-dlp/yt-dlp/releases/download/{tag}/yt-dlp_linux"
+    digest = asset["digest"].removeprefix("sha256:")
+    if (release.get("prerelease") or release.get("draft")
+            or asset["browser_download_url"] != url or not re.fullmatch("[0-9a-f]{64}", digest)
+            or not 0 < asset["size"] <= 128 * 1024 * 1024):
+        raise ValueError("unexpected release asset")
+    directory = base.parent / ".y2b-yt-dlp" / digest
+    directory.mkdir(mode=0o755, parents=True, exist_ok=True)
+    dest = directory / "yt-dlp"
+    if not dest.exists():
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as out:
+            tmp = Path(out.name)
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response, tmp.open("wb") as out:
+                total = 0
+                for block in iter(lambda: response.read(256 * 1024), b""):
+                    total += len(block)
+                    if total > asset["size"]:
+                        raise ValueError("asset exceeds declared size")
+                    out.write(block)
+                if total != asset["size"]:
+                    raise ValueError("incomplete asset")
+                out.flush()
+                os.fsync(out.fileno())
+            if file_hash(tmp) != digest:
+                raise ValueError("asset checksum mismatch")
+            tmp.chmod(0o755)
+            os.replace(tmp, dest)
+        finally:
+            tmp.unlink(missing_ok=True)
+    if file_hash(dest) != digest or subprocess.check_output([dest, "--version"], text=True).strip() != tag:
+        raise ValueError("cached release does not match official artifact")
+    return dest, digest
+
+
+class Probe:
+    def __init__(self, work, cookies):
+        self.work = work
+        self.cookies = work / "cookies.txt"
+        if cookies.is_file():
+            shutil.copyfile(cookies, self.cookies)
+            self.cookies.chmod(0o600)
+
+    def sample(self, binary, family, url, captions=False):
+        with tempfile.TemporaryDirectory(dir=self.work) as directory:
+            root = Path(directory)
+            cmd = [binary, "--ignore-config", "--js-runtimes", "node", "--extractor-args",
+                   "youtube:player_client=web_creator", "--no-playlist", "--no-progress",
+                   "--socket-timeout", "15", "--retries", "0", "--fragment-retries", "0",
+                   "--extractor-retries", "0", "-o", str(root / "sample.%(ext)s")]
+            if self.cookies.exists():
+                cmd.extend(["--cookies", self.cookies])
+            if family:
+                cmd.append(f"-{family}")
+            if captions:
+                cmd.extend(["--skip-download", "--write-subs", "--write-auto-subs",
+                            "--sub-langs", "en,en-orig", "--sub-format", "vtt"])
+            else:
+                cmd.extend(["--test", "--no-part", "-f", "bestvideo/best"])
+            # The Rust caller owns the whole process group and the overall deadline.
+            with (root / "log").open("w+b") as log:
+                code = subprocess.run([*cmd, "--", url], stdout=log, stderr=subprocess.STDOUT).returncode
+                log.seek(max(0, log.tell() - 16384))
+                detail = log.read().decode(errors="replace").lower()
+            parser = any(s in detail for s in ("n challenge", "nsig extraction", "signature extraction",
+                                                "signature solving", "challenge solving"))
+            if captions:
+                valid = False
+                for path in root.glob("sample.*.vtt"):
+                    body = path.read_bytes()
+                    if body.lstrip().startswith(b"WEBVTT") and b"-->" in body:
+                        valid = True
+                        break
+            else:
+                valid = any(p.is_file() and p.suffix not in (".part", ".ytdl")
+                            and p.stat().st_size > 0 for p in root.glob("sample.*"))
+            return code == 0 and valid, parser
+
+
+def diagnose(args, probe, latest=newer_release):
+    mode, base, active, family, control, affected, parser_hint = args
+    control_ok, control_parser = probe.sample(active, family, control)
+    video_ok, video_parser = probe.sample(active, family, affected)
+    if control_ok and video_ok:
+        return {"outcome": "healthy"}
+    parser = (control_parser and not control_ok) or (video_parser and not video_ok)
+    if mode == "confirm" and (parser or (not control_ok and not video_ok)):
+        return {"outcome": "confirmed"}
+
+    if not parser:
+        # Always compare both families, with the same control and a fresh media URL.
+        routes = []
+        for candidate in (4, 6):
+            works, error_parser = probe.sample(active, candidate, control)
+            routes.append((candidate, works))
+            parser |= error_parser and not works
+        for candidate, works in routes:
+            if works and probe.sample(active, candidate, affected)[0]:
+                if mode == "confirm":
+                    return {"outcome": "confirmed"}
+                return {"outcome": "route", "family": candidate}
+        # A single unavailable video cannot establish a network-wide outage.
+        if mode == "confirm" and (control_ok or video_ok) and not parser:
+            return {"outcome": "healthy"}
+    if mode == "confirm":
+        return {"outcome": "confirmed"}
+    if parser or (parser_hint and not (control_ok or video_ok)):
+        asset = latest(base, active)
+        if asset:
+            binary, digest = asset
+            if (probe.sample(binary, family, control)[0] and probe.sample(binary, family, affected)[0]
+                    and any(probe.sample(binary, family, url, captions=True)[0] for url in (affected, control))):
+                return {"outcome": "upgrade", "digest": digest}
+    return {"outcome": "wait"}
+
+
+def main():
+    mode, base, active, family, cookies, control, video, parser = sys.argv[1:]
+    if mode not in ("confirm", "repair") or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video):
+        raise ValueError("invalid repair input")
+    family = {"0": None, "4": 4, "6": 6}[family]
+    with tempfile.TemporaryDirectory(prefix="y2b-probe-") as work:
+        result = diagnose((mode, Path(base), Path(active), family, control,
+                           "https://www.youtube.com/watch?v=" + video, parser == "parser"),
+                          Probe(Path(work), Path(cookies)))
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        # Raw errors may include signed playback URLs or request headers.
+        sys.exit("download probe failed: " + type(error).__name__)

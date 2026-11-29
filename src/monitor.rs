@@ -1,3 +1,4 @@
+use crate::db::download_repair::DownloadStage;
 use crate::{
     config::{Config, YoutubeConfig},
     db::{Database, NewJob, NewVideoCandidate},
@@ -38,11 +39,74 @@ pub struct Monitor {
     uploads_refreshed_this_process: AtomicBool,
 }
 
+#[derive(Debug, Error)]
+#[error("YouTube 下载失败")]
+pub(crate) struct YoutubeDownloadError;
+
+pub(crate) fn is_permanently_unavailable_source(error: &anyhow::Error) -> bool {
+    const PERMANENT_MARKERS: &[&str] = &[
+        "has been removed by the uploader",
+        "This video has been removed",
+        "Private video",
+        "This video is private",
+        "account associated with this video has been terminated",
+        "This video is no longer available",
+    ];
+    error.chain().any(|cause| {
+        let message = cause.to_string();
+        PERMANENT_MARKERS
+            .iter()
+            .any(|marker| message.contains(marker))
+    })
+}
+pub(crate) fn note_youtube_failure(
+    db: &Database,
+    stage: DownloadStage,
+    channel: Option<i64>,
+    video: &str,
+    error: anyhow::Error,
+) -> Result<anyhow::Error> {
+    let text = format!("{error:#}").to_ascii_lowercase();
+    if is_live_content_pending(&error)
+        || exceeds_duration_limit(&error)
+        || is_permanently_unavailable_source(&error)
+        || text.contains("members-only")
+        || text.contains("join this channel")
+    {
+        db.reset_download_streak(stage)?;
+        return Ok(error);
+    }
+    if let Some(channel) = channel {
+        db.note_download_failure(
+            stage,
+            crate::db::download_repair::FailureSample {
+                channel,
+                video: video.to_owned(),
+                parser: [
+                    "n challenge",
+                    "signature extraction",
+                    "signature solving",
+                    "nsig extraction",
+                    "challenge solving",
+                ]
+                .iter()
+                .any(|s| text.contains(s)),
+                at: chrono::Utc::now(),
+            },
+        )?;
+    }
+    Ok(error.context(YoutubeDownloadError))
+}
+
 const YOUTUBE_EXTRACTOR_ARGS: &str = "youtube:player_client=web_creator";
 
 /// 构造带公共参数（YouTube 客户端、js 运行时、cookies）的 yt-dlp 命令，供各子命令复用。
-pub(crate) fn ytdlp_command(config: &YoutubeConfig) -> Command {
-    let mut cmd = Command::new(&config.yt_dlp);
+pub(crate) fn ytdlp_command(config: &YoutubeConfig, db: &Database) -> Result<Command> {
+    let profile = db.download_profile()?;
+    let mut cmd = Command::new(profile.executable(&config.yt_dlp)?);
+    if let Some(family) = profile.effective_family() {
+        cmd.arg(if family == 4 { "-4" } else { "-6" });
+    }
     // 2026-08 起默认的 web_safari 客户端会在服务器账号上稳定返回
     // `The page needs to be reloaded`。字幕路径曾单独指定 web_creator，导致
     // 字幕可用但元数据和原片下载仍失败。统一放在公共入口，确保发现、元数据、
@@ -56,7 +120,7 @@ pub(crate) fn ytdlp_command(config: &YoutubeConfig) -> Command {
     if config.cookies.exists() {
         cmd.arg("--cookies").arg(&config.cookies);
     }
-    cmd
+    Ok(cmd)
 }
 
 #[derive(Debug, Clone)]
@@ -802,7 +866,7 @@ impl Monitor {
 
     pub async fn resolve_channel(&self, url: &str) -> Result<ResolvedChannel> {
         let normalized_url = normalize_channel_url(url)?;
-        let mut cmd = ytdlp_command(&self.config.youtube);
+        let mut cmd = ytdlp_command(&self.config.youtube, &self.db)?;
         cmd.args([
             "--flat-playlist",
             "--playlist-items",
@@ -1283,7 +1347,7 @@ impl Monitor {
     async fn reconcile_channel(&self, id: i64, url: &str) -> Result<usize> {
         let baseline = self.db.channel_baseline(id)?;
         let normalized_url = normalize_channel_url(url)?;
-        let mut cmd = ytdlp_command(&self.config.youtube);
+        let mut cmd = ytdlp_command(&self.config.youtube, &self.db)?;
         cmd.args([
             "--flat-playlist",
             "--playlist-end",
@@ -1648,6 +1712,9 @@ impl Monitor {
         }
 
         for candidate in pending {
+            if self.db.download_paused()? {
+                break;
+            }
             if self.gate_candidate_with_ytdlp(&candidate).await? {
                 promoted += 1;
             }
@@ -1660,16 +1727,28 @@ impl Monitor {
 
     async fn gate_candidate_with_ytdlp(&self, candidate: &VideoCandidate) -> Result<bool> {
         let metadata = match self.fetch_metadata(&candidate.url).await {
-            Ok((metadata, _, _)) => metadata,
+            Ok((metadata, _, _)) => {
+                self.db.reset_download_streak(DownloadStage::Gate)?;
+                metadata
+            }
             Err(error) if is_live_content_pending(&error) => {
+                self.db.reset_download_streak(DownloadStage::Gate)?;
                 self.defer_gate_error(candidate, &error.to_string(), GATE_MAX_AGE)?;
                 return Ok(false);
             }
             Err(error) if exceeds_duration_limit(&error) => {
+                self.db.reset_download_streak(DownloadStage::Gate)?;
                 self.reject_over_duration(candidate, &error)?;
                 return Ok(false);
             }
             Err(error) => {
+                let error = note_youtube_failure(
+                    &self.db,
+                    DownloadStage::Gate,
+                    candidate.channel_id,
+                    &candidate.video_id,
+                    error,
+                )?;
                 self.defer_gate_error(
                     candidate,
                     &format!("元数据获取失败: {error:#}"),
@@ -1851,7 +1930,7 @@ impl Monitor {
 
     pub async fn fetch_metadata(&self, url: &str) -> Result<(VideoMetadata, u64, i64)> {
         let (requested_video_id, canonical_url) = canonicalize_youtube_video_url(url)?;
-        let mut cmd = ytdlp_command(&self.config.youtube);
+        let mut cmd = ytdlp_command(&self.config.youtube, &self.db)?;
         cmd.args([
             "--print",
             VIDEO_METADATA_TEMPLATE,
@@ -1938,7 +2017,9 @@ mod tests {
 
     #[test]
     fn ytdlp_command_uses_web_creator_for_every_youtube_call() {
-        let cmd = ytdlp_command(&YoutubeConfig::default());
+        let t = tempfile::tempdir().unwrap();
+        let db = Database::open(&t.path().join("test.db")).unwrap();
+        let cmd = ytdlp_command(&YoutubeConfig::default(), &db).unwrap();
         let args = cmd
             .as_std()
             .get_args()

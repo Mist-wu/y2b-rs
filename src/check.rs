@@ -184,6 +184,22 @@ pub async fn run(config: &Config, db: &Database) -> Vec<CheckItem> {
             }),
         }
     }
+    let selected = db.download_profile().and_then(|profile| {
+        let path = profile.executable(&config.youtube.yt_dlp)?;
+        if let Some(digest) = &profile.digest {
+            anyhow::ensure!(&hash_file(&path)? == digest, "已启用的下载器摘要不匹配");
+        }
+        let route = profile
+            .effective_family()
+            .map_or_else(|| "系统默认".to_owned(), |family| format!("IPv{family}"));
+        Ok(format!("{}，{}", path.display(), route))
+    });
+    out.push(CheckItem {
+        name: "active downloader".into(),
+        required: true,
+        ok: selected.is_ok(),
+        detail: selected.unwrap_or_else(|e| e.to_string()),
+    });
     let credential = crate::pipeline::read_api_key(&config.ai.auth_file);
     out.push(CheckItem {
         name: "DeepSeek credential".into(),
@@ -378,7 +394,8 @@ pub async fn write_baseline(
 }
 fn hash_file(path: &Path) -> Result<String> {
     let mut h = Sha256::new();
-    h.update(fs::read(path).with_context(|| format!("读取 {}", path.display()))?);
+    let mut file = fs::File::open(path).with_context(|| format!("读取 {}", path.display()))?;
+    std::io::copy(&mut file, &mut h)?;
     Ok(hex::encode(h.finalize()))
 }
 fn first_line(s: &str) -> String {

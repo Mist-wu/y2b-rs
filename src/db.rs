@@ -137,6 +137,7 @@ const LEGACY_BILIBILI_UPLOAD_HOLD_UNTIL: &str = "2099-12-31T23:59:59+00:00";
 pub const CURRENT_SCHEMA_VERSION: i64 = 25;
 
 mod discovery;
+pub mod download_repair;
 mod incidents;
 mod jobs;
 mod maintenance;

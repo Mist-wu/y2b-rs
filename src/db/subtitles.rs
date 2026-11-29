@@ -56,7 +56,8 @@ impl Database {
                AND bvid IS NOT NULL AND bvid<>'' AND subtitle_attempt<?4 \
                AND (subtitle_retry_at IS NULL OR subtitle_retry_at<=?3) \
                AND (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at<=?3) \
-               AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE singleton=1 AND expires_at>?3) \
+               AND NOT EXISTS(SELECT 1 FROM upload_incidents WHERE source='download' AND end_ms IS NULL) \
+                 AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE singleton=1 AND expires_at>?3) \
                ORDER BY discovered_at LIMIT 1) \
              RETURNING {JOB_COLUMNS}"
         );
@@ -80,7 +81,8 @@ impl Database {
              WHERE id=?4 AND bvid IS NOT NULL AND bvid<>'' \
                AND status IN ('completed','uploaded_original_pending_subtitle') \
                AND (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at<=?3) \
-               AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE singleton=1 AND expires_at>?3) \
+               AND NOT EXISTS(SELECT 1 FROM upload_incidents WHERE source='download' AND end_ms IS NULL) \
+                 AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE singleton=1 AND expires_at>?3) \
              RETURNING {JOB_COLUMNS}"
         );
         self.job_opt(
