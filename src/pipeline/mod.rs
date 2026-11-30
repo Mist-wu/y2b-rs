@@ -4,7 +4,7 @@
 //! 负责字幕获取/分句/翻译，`publication` 负责投稿元数据，`upload` 负责 biliup
 //! 与投稿窗口，`cc` 负责中文 CC 字幕补交。
 use crate::config::Config;
-use crate::db::download_repair::DownloadStage;
+use crate::db::download_repair::{DownloadStage, RepairKind};
 use crate::db::{Database, PREPARE_CLAIM_KIND};
 use crate::model::{Job, JobStatus, PreparedUpload, TransferMode, VideoMetadata};
 use crate::monitor::{Monitor, exceeds_duration_limit, is_live_content_pending, ytdlp_command};
@@ -30,6 +30,7 @@ use tokio::process::Command;
 mod ai;
 mod ai_prompt;
 mod cc;
+mod cover;
 mod publication;
 mod subtitle_flow;
 mod upload;
@@ -41,7 +42,6 @@ pub use upload::NEXT_BILIBILI_SUBMIT_AT;
 /// YouTube 的整数秒元数据与容器时长会有轻微舍入差异；超过这个范围通常意味着
 /// HLS 分片被跳过或合并出的文件不完整。
 const MAX_VIDEO_DURATION_DRIFT_SECONDS: f64 = 3.0;
-const COVER_RESPONSE_BODY_LIMIT: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default)]
 pub struct AiCircuitBreaker {
@@ -640,14 +640,21 @@ impl Pipeline {
             if !self.db.owns_job_claim(&job.id, PREPARE_CLAIM_KIND)? {
                 return result;
             }
-            if e.downcast_ref::<YoutubeDownloadError>().is_some()
-                && self.db.download_repair_pending()?
+            let repair_kind = if e.downcast_ref::<cover::CoverError>().is_some() {
+                Some(RepairKind::Cover)
+            } else if e.downcast_ref::<YoutubeDownloadError>().is_some() {
+                Some(RepairKind::Download)
+            } else {
+                None
+            };
+            if let Some(kind) = repair_kind
+                && self.db.repair_pending(kind)?
             {
                 self.db.defer_claimed_job_retry(
                     &job.id,
                     PREPARE_CLAIM_KIND,
                     JobStatus::RetryWait,
-                    "下载诊断中，保留剩余重试次数",
+                    &format!("{}诊断中，保留剩余重试次数", kind.label()),
                     300,
                 )?;
                 return result;
@@ -947,75 +954,6 @@ impl Pipeline {
             },
         )?;
         Ok(())
-    }
-
-    async fn download_cover(
-        &self,
-        job_id: &str,
-        meta: &VideoMetadata,
-        work: &Path,
-    ) -> Result<PathBuf> {
-        let cover = work.join(format!("{}.youtube-cover.jpg", meta.id));
-        if cover.is_file() && cover.metadata().is_ok_and(|metadata| metadata.len() > 0) {
-            return Ok(cover);
-        }
-        let thumbnail_url = meta
-            .thumbnail_url
-            .as_deref()
-            .context("YouTube 元数据缺少封面 URL")?;
-        let mut stage = StageGuard::start(&self.db, job_id, "cover_download", None, None, None)?;
-        let source = work.join(format!("{}.youtube-cover.source", meta.id));
-        let partial = work.join(format!("{}.youtube-cover.jpg.partial", meta.id));
-        let result = async {
-            let response = self
-                .http
-                .get(thumbnail_url)
-                .send()
-                .await?
-                .error_for_status()?;
-            let bytes = crate::youtube_api::read_response_body(response, COVER_RESPONSE_BODY_LIMIT)
-                .await
-                .context("读取 YouTube 封面失败")?;
-            if bytes.is_empty() {
-                bail!("YouTube 封面为空")
-            }
-            tokio::fs::write(&source, bytes).await?;
-            let _ = tokio::fs::remove_file(&partial).await;
-            let mut cmd = Command::new(&self.config.render.ffmpeg);
-            cmd.arg("-y")
-                .arg("-i")
-                .arg(&source)
-                .args(["-frames:v", "1", "-q:v", "2", "-update", "1"])
-                .arg(&partial);
-            let output = run_monitored(cmd, Duration::from_secs(120)).await?;
-            if !partial.is_file() || !partial.metadata().is_ok_and(|metadata| metadata.len() > 0) {
-                bail!("FFmpeg 未生成 YouTube 封面")
-            }
-            tokio::fs::rename(&partial, &cover)
-                .await
-                .context("替换 YouTube 封面失败")?;
-            Ok::<u64, anyhow::Error>(output.peak_rss_kib)
-        }
-        .await;
-        if let Err(error) = tokio::fs::remove_file(&source).await
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(%error, "清理临时封面失败");
-        }
-        if result.is_err()
-            && let Err(error) = tokio::fs::remove_file(&partial).await
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(%error, "清理失败的封面残片失败");
-        }
-        let duration_ms = stage.elapsed_ms();
-        match result {
-            Ok(peak_rss_kib) => {
-                stage.finish("completed", duration_ms, peak_rss_kib, Some(thumbnail_url))?;
-                Ok(cover)
-            }
-            Err(error) => Err(stage.fail(error, duration_ms, 0)).context("下载 YouTube 封面失败"),
-        }
     }
 
     fn validate_subtitle_caches(&self, job_id: &str, video_id: &str, work: &Path) -> Result<()> {
@@ -1640,7 +1578,7 @@ mod tests {
         std::fs::write(
             &ffmpeg,
             format!(
-                "#!/bin/sh\nout=\"\"\nfor arg in \"$@\"; do out=\"$arg\"; done\nif [ -f '{}' ]; then\n  rm -f '{}'\n  printf 'BAD' > \"$out\"\n  exit 1\nfi\nprintf 'JPEGOK' > \"$out\"\nexit 0\n",
+                "#!/bin/sh\nout=\"\"\nfor arg in \"$@\"; do out=\"$arg\"; done\ncase \" $* \" in *' -c:v mjpeg '*' -f image2 '*) ;; *) exit 42;; esac\nif [ -f '{}' ]; then\n  rm -f '{}'\n  printf 'BAD' > \"$out\"\n  exit 1\nfi\nprintf '\\377\\330\\377JPEGOK' > \"$out\"\nexit 0\n",
                 marker.display(),
                 marker.display()
             ),
@@ -1693,9 +1631,8 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("封面"), "{error}");
         let cover = work.join("covervid001.youtube-cover.jpg");
-        let partial = work.join("covervid001.youtube-cover.jpg.partial");
         assert!(!cover.exists());
-        assert!(!partial.exists());
+        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
         assert_eq!(
             std::fs::read(
                 pipeline
@@ -1704,7 +1641,7 @@ mod tests {
                     .unwrap()
             )
             .unwrap(),
-            b"JPEGOK"
+            b"\xff\xd8\xffJPEGOK"
         );
     }
 }

@@ -1,11 +1,38 @@
 use super::{rows::format_timestamp, *};
 use serde::{Deserialize, Serialize};
 
-const WORK: &str = "download.repair";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepairKind {
+    Download,
+    Cover,
+}
+
+impl RepairKind {
+    fn work_key(self) -> &'static str {
+        match self {
+            Self::Download => "download.repair",
+            Self::Cover => "cover.repair",
+        }
+    }
+    fn source(self) -> &'static str {
+        match self {
+            Self::Download => "download",
+            Self::Cover => "cover",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Download => "下载",
+            Self::Cover => "封面",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum DownloadStage {
     Gate,
     Prepare,
+    Cover,
 }
 
 impl DownloadStage {
@@ -13,6 +40,7 @@ impl DownloadStage {
         match self {
             Self::Gate => "download.gate_streak",
             Self::Prepare => "download.streak",
+            Self::Cover => "cover.streak",
         }
     }
 }
@@ -67,9 +95,12 @@ impl DownloadProfile {
 pub struct RepairRequest {
     pub first: DateTime<Utc>,
     pub sample: FailureSample,
+    #[serde(default)]
+    pub other_video: Option<String>,
 }
 
 pub struct RepairLease {
+    pub kind: RepairKind,
     pub request: RepairRequest,
     pub confirmed: bool,
     deadline: String,
@@ -85,7 +116,11 @@ impl Database {
     }
 
     pub fn download_repair_pending(&self) -> Result<bool> {
-        Ok(self.get_setting(WORK)?.is_some())
+        self.repair_pending(RepairKind::Download)
+    }
+
+    pub fn repair_pending(&self, kind: RepairKind) -> Result<bool> {
+        Ok(self.get_setting(kind.work_key())?.is_some())
     }
 
     pub fn download_paused(&self) -> Result<bool> {
@@ -101,6 +136,10 @@ impl Database {
     pub fn note_download_failure(&self, stage: DownloadStage, sample: FailureSample) -> Result<()> {
         let mut c = self.conn();
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let kind = match stage {
+            DownloadStage::Cover => RepairKind::Cover,
+            _ => RepairKind::Download,
+        };
         let previous: Option<String> = tx
             .query_row(
                 "SELECT value FROM settings WHERE key=?",
@@ -115,7 +154,7 @@ impl Database {
         let now = format_timestamp(sample.at);
         if tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?)",
-            [WORK],
+            [kind.work_key()],
             |r| r.get::<_, bool>(0),
         )? {
             return Ok(());
@@ -125,6 +164,7 @@ impl Database {
         {
             let request = RepairRequest {
                 first: first.at,
+                other_video: matches!(stage, DownloadStage::Cover).then(|| first.video.clone()),
                 sample: if first.parser && !sample.parser {
                     first
                 } else {
@@ -133,19 +173,28 @@ impl Database {
             };
             let inserted = tx.execute(
                 "INSERT OR IGNORE INTO settings(key,value,updated_at) VALUES(?,?,?)",
-                params![WORK, serde_json::to_string(&request)?, now],
+                params![kind.work_key(), serde_json::to_string(&request)?, now],
             )?;
             if inserted == 1 {
-                tx.execute("INSERT INTO events(level,message,created_at) VALUES('warn','跨频道下载连续失败，已安排样本探测',?)",[&now])?;
-                tracing::warn!("跨频道下载连续失败，已安排样本探测");
+                let message = format!("跨频道{}连续失败，已安排样本探测", kind.label());
+                tx.execute(
+                    "INSERT INTO events(level,message,created_at) VALUES('warn',?,?)",
+                    params![message, now],
+                )?;
+                tracing::warn!("{message}");
             }
-            tx.execute(
-                "DELETE FROM settings WHERE key IN (?,?)",
-                [
-                    DownloadStage::Gate.streak_key(),
-                    DownloadStage::Prepare.streak_key(),
-                ],
-            )?;
+            match kind {
+                RepairKind::Cover => {
+                    tx.execute("DELETE FROM settings WHERE key=?", [stage.streak_key()])?
+                }
+                RepairKind::Download => tx.execute(
+                    "DELETE FROM settings WHERE key IN (?,?)",
+                    [
+                        DownloadStage::Gate.streak_key(),
+                        DownloadStage::Prepare.streak_key(),
+                    ],
+                )?,
+            };
         } else {
             tx.execute("INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",params![stage.streak_key(),serde_json::to_string(&sample)?,now])?;
         }
@@ -154,28 +203,39 @@ impl Database {
     }
 
     pub fn claim_download_repair(&self, now: DateTime<Utc>) -> Result<Option<RepairLease>> {
-        if !self.download_repair_pending()? {
-            return Ok(None);
-        }
-        let deadline = format_timestamp(now + chrono::Duration::minutes(20));
+        let now_text = format_timestamp(now);
         let mut connection = self.conn();
+        let next = connection.query_row(
+            "SELECT key FROM settings WHERE key IN ('cover.repair','download.repair') AND updated_at<=? ORDER BY updated_at,key LIMIT 1",
+            [&now_text], |r|r.get::<_,String>(0)).optional()?;
+        let Some(key) = next else {
+            return Ok(None);
+        };
+        let kind = if key == RepairKind::Cover.work_key() {
+            RepairKind::Cover
+        } else {
+            RepairKind::Download
+        };
+        let deadline = format_timestamp(now + chrono::Duration::minutes(20));
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let value: Option<String> = tx
-            .query_row(
-                "UPDATE settings SET updated_at=?1 WHERE key=?2 AND updated_at<=?3
-             AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE expires_at>?3) RETURNING value",
-                params![deadline, WORK, format_timestamp(now)],
-                |r| r.get(0),
-            )
-            .optional()?;
+        let value: Option<String> = tx.query_row(
+            "UPDATE settings SET updated_at=?1 WHERE key=?2 AND updated_at<=?3
+             AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE expires_at>?3)
+             AND NOT EXISTS(SELECT 1 FROM settings WHERE key='download.probe_lease' AND value>?3) RETURNING value",
+            params![deadline,key,now_text], |r|r.get(0)).optional()?;
         let Some(value) = value else {
             return Ok(None);
         };
         let request = serde_json::from_str(&value)?;
-        let confirmed = tx.query_row("SELECT EXISTS(SELECT 1 FROM upload_incidents WHERE source='download' AND end_ms IS NULL)", [], |r|r.get(0))?;
+        let confirmed = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM upload_incidents WHERE source=? AND end_ms IS NULL)",
+            [kind.source()],
+            |r| r.get(0),
+        )?;
         tx.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('download.probe_lease',?1,?1)", [&deadline])?;
         tx.commit()?;
         Ok(Some(RepairLease {
+            kind,
             request,
             confirmed,
             deadline,
@@ -185,11 +245,18 @@ impl Database {
     pub fn confirm_download_repair(&self, lease: &RepairLease) -> Result<()> {
         let mut connection = self.conn();
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let n = tx.execute("INSERT INTO upload_incidents(source,start_ms) SELECT 'download',? FROM settings WHERE key=? AND updated_at=?",params![lease.request.first.timestamp_millis(),WORK,lease.deadline])?;
+        let n = tx.execute("INSERT INTO upload_incidents(source,start_ms) SELECT ?,? FROM settings WHERE key=? AND updated_at=?",params![lease.kind.source(),lease.request.first.timestamp_millis(),lease.kind.work_key(),lease.deadline])?;
         anyhow::ensure!(n == 1, "下载诊断租约已变化");
-        tx.execute("INSERT INTO events(level,message,created_at) VALUES('error','下载探测确认故障，暂停领取下载任务',?)",[format_timestamp(Utc::now())])?;
+        let message = format!(
+            "{}探测确认故障，暂停领取依赖该环节的任务",
+            lease.kind.label()
+        );
+        tx.execute(
+            "INSERT INTO events(level,message,created_at) VALUES('error',?,?)",
+            params![message, format_timestamp(Utc::now())],
+        )?;
         tx.commit()?;
-        tracing::error!("下载探测确认故障，暂停领取下载任务");
+        tracing::error!("{message}");
         Ok(())
     }
 
@@ -207,14 +274,14 @@ impl Database {
         let n = if success {
             tx.execute(
                 "DELETE FROM settings WHERE key=? AND updated_at=?",
-                params![WORK, lease.deadline],
+                params![lease.kind.work_key(), lease.deadline],
             )?
         } else {
             tx.execute(
                 "UPDATE settings SET updated_at=? WHERE key=? AND updated_at=?",
                 params![
                     format_timestamp(now + chrono::Duration::minutes(5)),
-                    WORK,
+                    lease.kind.work_key(),
                     lease.deadline
                 ],
             )?
@@ -229,8 +296,8 @@ impl Database {
                 tx.execute("INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",params![PROFILE,serde_json::to_string(p)?,format_timestamp(now)])?;
             }
             tx.execute(
-                "UPDATE upload_incidents SET end_ms=? WHERE source='download' AND end_ms IS NULL",
-                [now.timestamp_millis()],
+                "UPDATE upload_incidents SET end_ms=? WHERE source=? AND end_ms IS NULL",
+                params![now.timestamp_millis(), lease.kind.source()],
             )?;
         }
         tx.execute(

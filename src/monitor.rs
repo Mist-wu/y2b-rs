@@ -533,7 +533,7 @@ fn is_youtube_host(host: &str) -> bool {
     )
 }
 
-fn canonicalize_youtube_video_url(value: &str) -> Result<(String, String)> {
+pub(crate) fn canonicalize_youtube_video_url(value: &str) -> Result<(String, String)> {
     let url = parse_operator_url(value)?;
     let host = url.host_str().context("YouTube URL 缺少域名")?;
     let segments = url

@@ -82,7 +82,7 @@ impl Database {
                LEFT JOIN channels ON channels.id=jobs.channel_id \
                WHERE (status='queued' OR (status='retry_wait' AND ((retry_at IS NULL AND updated_at<=?4) OR retry_at<=?5))) \
                  AND (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at<=?5) \
-                 AND NOT EXISTS(SELECT 1 FROM upload_incidents WHERE source='download' AND end_ms IS NULL) \
+                 AND NOT EXISTS(SELECT 1 FROM upload_incidents WHERE source IN ('download','cover') AND end_ms IS NULL) \
                  AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE singleton=1 AND expires_at>?5) \
                ORDER BY CASE channels.priority WHEN 'priority' THEN 1 ELSE 0 END DESC,discovered_at LIMIT 1) \
              RETURNING {JOB_COLUMNS}"
@@ -110,7 +110,7 @@ impl Database {
              WHERE id=?4 \
                AND (status='queued' OR (status='retry_wait' AND ((retry_at IS NULL AND updated_at<=?5) OR retry_at<=?6))) \
                AND (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at<=?6) \
-               AND NOT EXISTS(SELECT 1 FROM upload_incidents WHERE source='download' AND end_ms IS NULL) \
+               AND NOT EXISTS(SELECT 1 FROM upload_incidents WHERE source IN ('download','cover') AND end_ms IS NULL) \
                  AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE singleton=1 AND expires_at>?6) \
              RETURNING {JOB_COLUMNS}"
         );

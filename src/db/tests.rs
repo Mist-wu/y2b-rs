@@ -3482,3 +3482,51 @@ fn download_outage_requires_two_channels_and_confirmation_and_survives_restart()
     profile.digest = Some("../other".into());
     assert!(profile.executable("/bin/yt-dlp").is_err());
 }
+
+#[test]
+fn cover_streak_and_recovery_are_independent_of_media_downloads() {
+    use super::download_repair::{DownloadStage, FailureSample, RepairKind};
+    let temp = tempfile::tempdir().unwrap();
+    let db = Database::open(&temp.path().join("cover.db")).unwrap();
+    let now = Utc::now();
+    let failure = |stage, channel, video: &str, minutes| {
+        db.note_download_failure(
+            stage,
+            FailureSample {
+                channel,
+                video: video.into(),
+                parser: false,
+                at: now - chrono::Duration::minutes(minutes),
+            },
+        )
+        .unwrap()
+    };
+    failure(DownloadStage::Cover, 1, "aaaaaaaaaaa", 4);
+    db.reset_download_streak(DownloadStage::Cover).unwrap();
+    failure(DownloadStage::Cover, 2, "bbbbbbbbbbb", 3);
+    failure(DownloadStage::Prepare, 1, "ccccccccccc", 2);
+    assert!(db.claim_download_repair(now).unwrap().is_none());
+    db.reset_download_streak(DownloadStage::Prepare).unwrap();
+    failure(DownloadStage::Cover, 3, "ddddddddddd", 1);
+    let lease = db.claim_download_repair(now).unwrap().unwrap();
+    assert_eq!(lease.kind, RepairKind::Cover);
+    assert_eq!(lease.request.other_video.as_deref(), Some("bbbbbbbbbbb"));
+    assert!(db.repair_pending(RepairKind::Cover).unwrap());
+    assert!(!db.download_repair_pending().unwrap());
+    db.confirm_download_repair(&lease).unwrap();
+    let job = maintenance_test_job(&db, "cover-outage");
+    assert!(db.claim_prepare_job(&job).unwrap().is_none());
+    assert!(!db.download_paused().unwrap()); // 元数据闸门仍可工作。
+    db.observe_probe("download", false, now).unwrap();
+    db.finish_download_repair(&lease, None, "封面恢复", true)
+        .unwrap();
+    assert!(db.download_paused().unwrap());
+    assert!(db.claim_prepare_job(&job).unwrap().is_none());
+    db.observe_probe("download", true, Utc::now()).unwrap();
+    assert!(db.claim_prepare_job(&job).unwrap().is_some());
+    assert!(
+        db.publication_block("late-arrival", Some(now - chrono::Duration::minutes(1)))
+            .unwrap()
+            .is_some()
+    );
+}
