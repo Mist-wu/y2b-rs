@@ -274,7 +274,11 @@ impl Database {
         if let Some(p) = dest.parent() {
             std::fs::create_dir_all(p)?;
         }
-        self.conn().backup(rusqlite::MAIN_DB, dest, None)?;
+        self.conn().backup(
+            rusqlite::MAIN_DB,
+            dest,
+            None::<fn(rusqlite::backup::Progress)>,
+        )?;
         Ok(())
     }
 
