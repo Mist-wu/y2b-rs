@@ -5,7 +5,7 @@ use std::time::Duration;
 use tokio::process::Command;
 use y2b_rs::{
     Config, Database,
-    db::download_repair::{DownloadProfile, RepairKind, RepairLease},
+    db::download_repair::{DownloadProfile, ROUTE_TTL_HOURS, RepairKind, RepairLease},
     process::run_monitored,
 };
 
@@ -76,8 +76,8 @@ async fn handle(config: &Config, db: &Database, lease: &RepairLease) -> Result<(
         Outcome::Route { family } => {
             ensure!(matches!(family, 4 | 6), "地址族无效");
             profile.family = Some(family);
-            profile.family_until = Some(Utc::now() + chrono::Duration::hours(6));
-            format!("验证媒体样本成功，未来 6 小时 yt-dlp 使用 IPv{family}")
+            profile.family_until = Some(Utc::now() + chrono::Duration::hours(ROUTE_TTL_HOURS));
+            format!("验证媒体样本成功，未来 {ROUTE_TTL_HOURS} 小时 yt-dlp 使用 IPv{family}")
         }
         Outcome::Upgrade { digest } => {
             profile.digest = Some(digest);

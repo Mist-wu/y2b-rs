@@ -61,10 +61,22 @@ pub struct DownloadProfile {
     pub family_until: Option<DateTime<Utc>>,
 }
 
+/// 验证通过的地址族固定多久；到期前由维护循环复查后续期或撤销。
+pub const ROUTE_TTL_HOURS: i64 = 6;
+const ROUTE_RENEW_MARGIN_MINUTES: i64 = 30;
+
 impl DownloadProfile {
     pub fn effective_family(&self) -> Option<u8> {
         self.family
             .filter(|_| self.family_until.is_some_and(|end| end > Utc::now()))
+    }
+
+    /// 固定的地址族即将到期或已经到期，需要在回落到系统默认路由前复查。
+    pub fn route_due(&self, now: DateTime<Utc>) -> bool {
+        self.family.is_some()
+            && self.family_until.is_none_or(|end| {
+                end - now <= chrono::Duration::minutes(ROUTE_RENEW_MARGIN_MINUTES)
+            })
     }
 
     pub fn executable(&self, base: &str) -> Result<std::path::PathBuf> {
@@ -113,6 +125,32 @@ impl Database {
             .map(|v| serde_json::from_str(&v))
             .transpose()?
             .unwrap_or_default())
+    }
+
+    /// 只改写地址族及其期限并记录事件；同一事务内读改写，保留下载诊断写入的摘要。
+    pub fn set_download_route(&self, family: Option<u8>, message: &str) -> Result<()> {
+        anyhow::ensure!(matches!(family, None | Some(4 | 6)), "无效的下载地址族");
+        let mut c = self.conn();
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = Utc::now();
+        let stored: Option<String> = tx
+            .query_row("SELECT value FROM settings WHERE key=?", [PROFILE], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let mut profile: DownloadProfile = stored
+            .map(|v| serde_json::from_str(&v))
+            .transpose()?
+            .unwrap_or_default();
+        profile.family = family;
+        profile.family_until = family.map(|_| now + chrono::Duration::hours(ROUTE_TTL_HOURS));
+        tx.execute("INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",params![PROFILE,serde_json::to_string(&profile)?,format_timestamp(now)])?;
+        tx.execute(
+            "INSERT INTO events(level,message,created_at) VALUES('warn',?,?)",
+            params![message, format_timestamp(now)],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn download_repair_pending(&self) -> Result<bool> {

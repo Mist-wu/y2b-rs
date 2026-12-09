@@ -1,4 +1,4 @@
-use super::{GATE_BATCH, backup, check_auth};
+use super::{GATE_BATCH, backup, check_auth, refresh_download_route};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use std::{path::Path, time::Duration};
@@ -284,6 +284,7 @@ async fn maintenance_loop(config: Config, db: Database) {
             _ = recovery_tick.tick() => {
                 if let Err(e) = async {
                     if db.auth_incident_open()? { check_auth(&config,&db).await?; }
+                    refresh_download_route(&config, &db).await?;
                     anyhow::Ok(())
                 }.await { tracing::warn!(error=%e,"故障恢复探测失败"); }
             }

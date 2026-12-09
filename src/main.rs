@@ -19,7 +19,7 @@ use y2b_rs::{
     Database, check,
     config::{AI_MODEL, AI_PROVIDER, AI_THINKING, AI_TRANSLATION_MODEL, Config},
     cookies,
-    db::CURRENT_SCHEMA_VERSION,
+    db::{CURRENT_SCHEMA_VERSION, download_repair::ROUTE_TTL_HOURS},
     model::{ChannelPriority, JobStatus, TransferMode},
     monitor::Monitor,
     pipeline::Pipeline,
@@ -732,14 +732,54 @@ async fn finish_check(
     Ok(())
 }
 
-async fn check_auth(config: &Config, db: &Database) -> Result<()> {
-    let youtube = match Monitor::new(config.clone(), db.clone()) {
-        Ok(monitor) => monitor
-            .fetch_metadata(&config.youtube.probe_url)
-            .await
-            .map(|_| ()),
-        Err(error) => Err(error),
+/// 固定视频在当前路由失败时改用另一地址族重试；YouTube 会单独拒绝某一地址族，
+/// 表现为“Video unavailable”而非网络错误，下载诊断的跨频道阈值此时凑不齐。
+async fn probe_youtube(config: &Config, db: &Database) -> Result<()> {
+    let monitor = Monitor::new(config.clone(), db.clone())?;
+    let url = &config.youtube.probe_url;
+    let Err(error) = monitor.fetch_metadata(url).await else {
+        return Ok(());
     };
+    let current = db.download_profile()?.effective_family();
+    for family in [4, 6] {
+        if Some(family) != current && monitor.probe_route(url, Some(family)).await.is_ok() {
+            let message = format!(
+                "YouTube 探测在当前路由失败、IPv{family} 通过，未来 {ROUTE_TTL_HOURS} 小时 yt-dlp 使用 IPv{family}"
+            );
+            db.set_download_route(Some(family), &message)?;
+            tracing::warn!(error = %format!("{error:#}"), "{message}");
+            return Ok(());
+        }
+    }
+    Err(error)
+}
+
+/// 地址族固定到期前复查：系统默认路由恢复就撤销固定，否则验证后续期，
+/// 避免到期后静默回落到仍被拒绝的路由。
+async fn refresh_download_route(config: &Config, db: &Database) -> Result<()> {
+    let profile = db.download_profile()?;
+    let Some(family) = profile.family.filter(|_| profile.route_due(Utc::now())) else {
+        return Ok(());
+    };
+    let monitor = Monitor::new(config.clone(), db.clone())?;
+    let url = &config.youtube.probe_url;
+    let message = if monitor.probe_route(url, None).await.is_ok() {
+        db.set_download_route(None, "系统默认路由已恢复，撤销 yt-dlp 地址族固定")?;
+        "系统默认路由已恢复，撤销 yt-dlp 地址族固定".to_owned()
+    } else if monitor.probe_route(url, Some(family)).await.is_ok() {
+        let message =
+            format!("系统默认路由仍被拒绝，yt-dlp 继续使用 IPv{family} {ROUTE_TTL_HOURS} 小时");
+        db.set_download_route(Some(family), &message)?;
+        message
+    } else {
+        anyhow::bail!("系统默认路由和 IPv{family} 均未通过 YouTube 探测")
+    };
+    tracing::info!("{message}");
+    Ok(())
+}
+
+async fn check_auth(config: &Config, db: &Database) -> Result<()> {
+    let youtube = probe_youtube(config, db).await;
     let mut cmd = Command::new(&config.bilibili.biliup);
     cmd.arg("-u").arg(&config.bilibili.cookies).arg("renew");
     let bilibili = run_monitored(cmd, Duration::from_secs(180))

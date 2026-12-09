@@ -1,4 +1,4 @@
-use crate::db::download_repair::DownloadStage;
+use crate::db::download_repair::{DownloadProfile, DownloadStage};
 use crate::{
     config::{Config, YoutubeConfig},
     db::{Database, NewJob, NewVideoCandidate},
@@ -103,8 +103,18 @@ const YOUTUBE_EXTRACTOR_ARGS: &str = "youtube:player_client=web_creator";
 /// 构造带公共参数（YouTube 客户端、js 运行时、cookies）的 yt-dlp 命令，供各子命令复用。
 pub(crate) fn ytdlp_command(config: &YoutubeConfig, db: &Database) -> Result<Command> {
     let profile = db.download_profile()?;
+    ytdlp_command_routed(config, &profile, profile.effective_family())
+}
+
+/// 显式指定地址族（`None` 为系统默认路由）；供路由复查绕开已保存的固定值。
+fn ytdlp_command_routed(
+    config: &YoutubeConfig,
+    profile: &DownloadProfile,
+    family: Option<u8>,
+) -> Result<Command> {
+    anyhow::ensure!(matches!(family, None | Some(4 | 6)), "无效的下载地址族");
     let mut cmd = Command::new(profile.executable(&config.yt_dlp)?);
-    if let Some(family) = profile.effective_family() {
+    if let Some(family) = family {
         cmd.arg(if family == 4 { "-4" } else { "-6" });
     }
     // 2026-08 起默认的 web_safari 客户端会在服务器账号上稳定返回
@@ -1928,6 +1938,22 @@ impl Monitor {
         self.reconcile_channel(id, &self.db.channel_url(id)?).await
     }
 
+    /// 用指定地址族请求固定视频的元数据，只判断 YouTube 是否放行该路由。
+    pub async fn probe_route(&self, url: &str, family: Option<u8>) -> Result<()> {
+        let (_, canonical_url) = canonicalize_youtube_video_url(url)?;
+        let profile = self.db.download_profile()?;
+        let mut cmd = ytdlp_command_routed(&self.config.youtube, &profile, family)?;
+        cmd.args([
+            "--print",
+            "%(id)s",
+            "--skip-download",
+            "--no-playlist",
+            &canonical_url,
+        ]);
+        run_monitored(cmd, Duration::from_secs(120)).await?;
+        Ok(())
+    }
+
     pub async fn fetch_metadata(&self, url: &str) -> Result<(VideoMetadata, u64, i64)> {
         let (requested_video_id, canonical_url) = canonicalize_youtube_video_url(url)?;
         let mut cmd = ytdlp_command(&self.config.youtube, &self.db)?;
@@ -2030,6 +2056,28 @@ mod tests {
             args.windows(2)
                 .any(|pair| { pair[0] == "--extractor-args" && pair[1] == YOUTUBE_EXTRACTOR_ARGS })
         );
+    }
+
+    #[test]
+    fn routed_command_overrides_the_saved_address_family() {
+        let profile = DownloadProfile {
+            family: Some(6),
+            family_until: Some(Utc::now() + chrono::Duration::hours(1)),
+            digest: None,
+        };
+        let flags = |family| {
+            ytdlp_command_routed(&YoutubeConfig::default(), &profile, family)
+                .unwrap()
+                .as_std()
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .filter(|arg| arg == "-4" || arg == "-6")
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(flags(Some(4)), ["-4"]);
+        assert_eq!(flags(Some(6)), ["-6"]);
+        assert!(flags(None).is_empty());
+        assert!(ytdlp_command_routed(&YoutubeConfig::default(), &profile, Some(5)).is_err());
     }
 
     async fn mock_response(

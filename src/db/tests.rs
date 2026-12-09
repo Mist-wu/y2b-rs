@@ -3484,6 +3484,42 @@ fn download_outage_requires_two_channels_and_confirmation_and_survives_restart()
 }
 
 #[test]
+fn download_route_updates_keep_the_downloader_digest_and_renew_before_expiry() {
+    use super::download_repair::{DownloadProfile, PROFILE, ROUTE_TTL_HOURS};
+    let temp = tempfile::tempdir().unwrap();
+    let db = Database::open(&temp.path().join("route.db")).unwrap();
+    let now = Utc::now();
+    let digest = "a".repeat(64);
+    let expired = DownloadProfile {
+        family: Some(4),
+        family_until: Some(now - chrono::Duration::hours(1)),
+        digest: Some(digest.clone()),
+    };
+    assert_eq!(expired.effective_family(), None);
+    assert!(expired.route_due(now));
+    assert!(!DownloadProfile::default().route_due(now));
+    db.set_setting(PROFILE, &serde_json::to_string(&expired).unwrap())
+        .unwrap();
+
+    db.set_download_route(Some(4), "renewed").unwrap();
+    let renewed = db.download_profile().unwrap();
+    assert_eq!(renewed.effective_family(), Some(4));
+    assert_eq!(renewed.digest.as_deref(), Some(digest.as_str()));
+    assert!(!renewed.route_due(now));
+    assert!(
+        renewed.route_due(
+            now + chrono::Duration::hours(ROUTE_TTL_HOURS) - chrono::Duration::minutes(20)
+        )
+    );
+
+    db.set_download_route(None, "cleared").unwrap();
+    let cleared = db.download_profile().unwrap();
+    assert_eq!((cleared.family, cleared.family_until), (None, None));
+    assert_eq!(cleared.digest.as_deref(), Some(digest.as_str()));
+    assert!(db.set_download_route(Some(5), "invalid").is_err());
+}
+
+#[test]
 fn cover_streak_and_recovery_are_independent_of_media_downloads() {
     use super::download_repair::{DownloadStage, FailureSample, RepairKind};
     let temp = tempfile::tempdir().unwrap();
