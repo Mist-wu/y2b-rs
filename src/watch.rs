@@ -318,10 +318,16 @@ async fn run_backup_and_prune(config: &Config, db: &Database) {
     let config = config.clone();
     let db = db.clone();
     let outcome = tokio::task::spawn_blocking(move || {
-        // 备份失败不该跳过清理，两者分别汇报。
+        // 先清理并回收空闲页，备份才会同步变小；三者互不跳过，分别汇报。
+        let prune_result = db.prune_history(HISTORY_RETENTION_DAYS);
+        match db.compact_if_sparse() {
+            Ok(0) => {}
+            Ok(bytes) => tracing::info!(bytes, "数据库空闲页已回收"),
+            Err(e) => tracing::warn!(error = %e, "数据库整理失败，下一轮重试"),
+        }
         (
             config.storage.auto_backup.then(|| backup(&config, &db)),
-            db.prune_history(HISTORY_RETENTION_DAYS),
+            prune_result,
         )
     })
     .await;

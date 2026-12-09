@@ -265,6 +265,24 @@ impl Database {
 
     /// 清理超过保留期的审计/事件/阶段记录，防止 state.db 无限增长。
     /// 返回 (ai_calls, events, stage_runs) 各删除的行数。
+    /// 历史清理只把页放进空闲链表，文件不会变小；空闲页超过四分之一时整理一次，
+    /// 让数据库和每份备份同步缩小。返回回收的字节数，其他进程占用数据库时报错留待下一轮。
+    pub fn compact_if_sparse(&self) -> Result<u64> {
+        let c = self.conn();
+        let pragma =
+            |name: &str| c.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, u64>(0));
+        let (free, pages, size) = (
+            pragma("freelist_count")?,
+            pragma("page_count")?,
+            pragma("page_size")?,
+        );
+        if free * 4 < pages {
+            return Ok(0);
+        }
+        c.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(free * size)
+    }
+
     pub fn prune_history(&self, keep_days: i64) -> Result<(usize, usize, usize)> {
         let cutoff = format_timestamp(Utc::now() - chrono::Duration::days(keep_days));
         let now = format_timestamp(Utc::now());

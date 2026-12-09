@@ -4,7 +4,6 @@ use std::os::unix::process::CommandExt;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use sysinfo::{Pid, ProcessesToUpdate, System};
 use thiserror::Error;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -172,13 +171,12 @@ pub async fn run_monitored(mut command: Command, timeout: Duration) -> Result<Pr
     let peak_cell = Arc::new(Mutex::new(0u64));
     let peak_holder = Arc::clone(&peak_cell);
     let status = match tokio::time::timeout(timeout, async {
-        let mut sys = System::new();
         let mut peak_value = 0u64;
         let mut ticker = tokio::time::interval(Duration::from_millis(500));
         loop {
             tokio::select! {
                 _ = ticker.tick() => {
-                    peak_value = peak_value.max(process_tree_rss(pid, &mut sys));
+                    peak_value = peak_value.max(process_tree_rss(pid));
                     *peak_holder.lock().unwrap() = peak_value;
                 }
                 status = child.wait() => return status.context("等待子进程退出失败"),
@@ -288,26 +286,40 @@ fn kill_process_group(pid: u32) {
     }
 }
 
-fn process_tree_rss(root: u32, sys: &mut System) -> u64 {
-    let root = Pid::from_u32(root);
-    sys.refresh_processes(ProcessesToUpdate::All, true);
+/// 进程树 RSS 之和（KiB）。只读 `/proc/<pid>/stat`：一个进程一次小文件读取，
+/// 且线程不会被当作子进程重复计入。非 Linux 平台没有 `/proc`，返回 0。
+fn process_tree_rss(root: u32) -> u64 {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return 0;
+    };
+    let page_kib = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(0) as u64 / 1024;
+    // (pid, ppid, rss 页数)
+    let processes: Vec<(u32, u32, u64)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            // comm 可能含空格和括号，从最后一个 ')' 之后按列解析：state ppid ... rss。
+            let mut fields = stat.rsplit_once(')')?.1.split_ascii_whitespace();
+            let ppid = fields.nth(1)?.parse().ok()?;
+            let rss = fields.nth(19)?.parse().ok()?;
+            Some((pid, ppid, rss))
+        })
+        .collect();
     let mut wanted = HashSet::from([root]);
     let mut changed = true;
     while changed {
         changed = false;
-        for (p, proc_) in sys.processes() {
-            if let Some(parent) = proc_.parent()
-                && wanted.contains(&parent)
-                && wanted.insert(*p)
-            {
+        for (pid, ppid, _) in &processes {
+            if wanted.contains(ppid) && wanted.insert(*pid) {
                 changed = true;
             }
         }
     }
-    wanted
-        .into_iter()
-        .filter_map(|p| sys.process(p))
-        .map(|p| p.memory() / 1024)
+    processes
+        .iter()
+        .filter(|(pid, ..)| wanted.contains(pid))
+        .map(|(.., rss)| rss * page_kib)
         .sum()
 }
 

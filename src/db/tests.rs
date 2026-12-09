@@ -1373,3 +1373,29 @@ fn cover_streak_and_recovery_are_independent_of_media_downloads() {
             .is_some()
     );
 }
+
+#[test]
+fn sparse_database_is_compacted_without_losing_rows() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("compact.db");
+    let db = Database::open(&path).unwrap();
+    assert_eq!(db.compact_if_sparse().unwrap(), 0);
+    db.conn()
+        .execute_batch(
+            "CREATE TABLE filler(body TEXT);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<400)
+             INSERT INTO filler SELECT hex(randomblob(4096)) FROM n;
+             DELETE FROM filler WHERE rowid>1;",
+        )
+        .unwrap();
+    let before = std::fs::metadata(&path).unwrap().len();
+
+    assert!(db.compact_if_sparse().unwrap() > 0);
+    assert!(std::fs::metadata(&path).unwrap().len() < before / 2);
+    let kept: i64 = db
+        .conn()
+        .query_row("SELECT COUNT(*) FROM filler", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, 1);
+    assert_eq!(db.compact_if_sparse().unwrap(), 0);
+}
