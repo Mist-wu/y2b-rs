@@ -410,4 +410,21 @@ mod tests {
             .unwrap();
         assert_process_killed(descendant, "stdout 管道超时后代进程仍存活").await;
     }
+
+    /// 采样只在有 `/proc` 的平台生效；线程不能被当成子进程重复计入。
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn peak_rss_counts_each_process_once() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 1.5 & sleep 1.5; wait"]);
+        let out = run_monitored(command, Duration::from_secs(10))
+            .await
+            .unwrap();
+        // sh 加两个 sleep：几百 KiB 到几 MiB，远小于按线程重复累计的量级。
+        assert!(
+            (200..50_000).contains(&out.peak_rss_kib),
+            "peak_rss_kib={}",
+            out.peak_rss_kib
+        );
+    }
 }
