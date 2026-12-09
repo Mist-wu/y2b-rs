@@ -22,14 +22,7 @@ impl Database {
         let expires_text = format_timestamp(expires_at);
         let mut connection = self.conn();
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let previous = tx
-            .query_row(
-                "SELECT owner,reason,acquired_at,heartbeat_at,expires_at \
-                 FROM maintenance_hold WHERE singleton=1",
-                [],
-                maintenance_hold_from_row,
-            )
-            .optional()?;
+        let previous = stored_maintenance_hold(&tx)?;
         if previous.as_ref().is_some_and(|hold| hold.expires_at > now) {
             return Ok(false);
         }
@@ -99,14 +92,7 @@ impl Database {
         let now_text = format_timestamp(Utc::now());
         let mut connection = self.conn();
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let hold = tx
-            .query_row(
-                "SELECT owner,reason,acquired_at,heartbeat_at,expires_at \
-                 FROM maintenance_hold WHERE singleton=1",
-                [],
-                maintenance_hold_from_row,
-            )
-            .optional()?;
+        let hold = stored_maintenance_hold(&tx)?;
         let Some(hold) = hold.filter(|hold| hold.owner == owner) else {
             return Ok(false);
         };
@@ -131,128 +117,83 @@ impl Database {
 
     /// 查询当前有效维护锁；到期行仅保留给接管审计，不再视为持有中。
     pub fn maintenance_hold(&self) -> Result<Option<MaintenanceHold>> {
-        let hold = self
-            .conn()
-            .query_row(
-                "SELECT owner,reason,acquired_at,heartbeat_at,expires_at \
-                 FROM maintenance_hold WHERE singleton=1",
-                [],
-                maintenance_hold_from_row,
-            )
-            .optional()?;
+        let hold = stored_maintenance_hold(&self.conn())?;
         Ok(hold.filter(|hold| hold.expires_at > Utc::now()))
     }
 
     pub fn maintenance_hold_events(&self, limit: usize) -> Result<Vec<MaintenanceHoldEvent>> {
-        let connection = self.conn();
-        let mut query = connection.prepare(
+        query_rows(
+            &self.conn(),
             "SELECT id,action,owner,previous_owner,reason,previous_reason,occurred_at,expires_at \
              FROM maintenance_hold_events ORDER BY id DESC LIMIT ?",
-        )?;
-        Ok(query
-            .query_map(
-                [i64::try_from(limit).unwrap_or(i64::MAX)],
-                maintenance_hold_event_from_row,
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?)
+            [i64::try_from(limit).unwrap_or(i64::MAX)],
+            maintenance_hold_event_from_row,
+        )
     }
 
     /// 返回维护所需的完整空闲快照。`owner` 可排除调用方自己持有的维护锁；
     /// 其他持有者（尤其 live_once）仍会作为明确阻塞项返回。
     pub fn maintenance_status(&self, owner: Option<&str>) -> Result<MaintenanceStatus> {
-        self.maintenance_status_at(owner, Utc::now())
-    }
-
-    /// 用固定比较时刻检查空闲状态，供迁移后的时间回归使用。
-    pub(crate) fn maintenance_status_at(
-        &self,
-        owner: Option<&str>,
-        checked_at: DateTime<Utc>,
-    ) -> Result<MaintenanceStatus> {
+        let checked_at = Utc::now();
         let now_text = format_timestamp(checked_at);
         let connection = self.conn();
         let mut blockers = Vec::new();
 
-        push_maintenance_blocker(
-            &mut blockers,
-            "active_jobs",
-            query_text_rows(
-                &connection,
+        // 阻塞项类别、明细查询、查询是否以当前时间为唯一参数；顺序即输出顺序。
+        for (kind, sql, timed) in [
+            (
+                "active_jobs",
                 "SELECT id||':'||status FROM jobs \
                  WHERE status IN('inspecting','processing','downloading','segmenting','translating','rendering') \
                  ORDER BY id",
-                [],
-            )?,
-        );
-        push_maintenance_blocker(
-            &mut blockers,
-            "running_stages",
-            query_text_rows(
-                &connection,
+                false,
+            ),
+            (
+                "running_stages",
                 "SELECT CAST(id AS TEXT)||':'||job_id||':'||stage FROM stage_runs \
                  WHERE status='running' ORDER BY id",
-                [],
-            )?,
-        );
-        push_maintenance_blocker(
-            &mut blockers,
-            "active_claims",
-            query_text_rows(
-                &connection,
+                false,
+            ),
+            (
+                "active_claims",
                 "SELECT id||':'||COALESCE(NULLIF(claim_kind,''),'-')||':'||\
                    COALESCE(NULLIF(claim_owner,''),'-') FROM jobs \
                  WHERE (NULLIF(claim_kind,'') IS NOT NULL OR NULLIF(claim_owner,'') IS NOT NULL) \
                    AND (claim_expires_at IS NULL OR claim_expires_at>?) ORDER BY id",
-                [&now_text],
-            )?,
-        );
-        push_maintenance_blocker(
-            &mut blockers,
-            "uploading_jobs",
-            query_text_rows(
-                &connection,
+                true,
+            ),
+            (
+                "uploading_jobs",
                 "SELECT id||':'||video_id FROM jobs WHERE status='uploading' ORDER BY id",
-                [],
-            )?,
-        );
-        push_maintenance_blocker(
-            &mut blockers,
-            "upload_attempts",
-            query_text_rows(
-                &connection,
+                false,
+            ),
+            (
+                "upload_attempts",
                 "SELECT id||':'||job_id||':'||status FROM upload_attempts \
                  WHERE status IN('running','uncertain') ORDER BY id",
-                [],
-            )?,
-        );
-        push_maintenance_blocker(
-            &mut blockers,
-            "subtitle_attempts",
-            query_text_rows(
-                &connection,
+                false,
+            ),
+            (
+                "subtitle_attempts",
                 "SELECT id||':'||job_id||':'||status FROM subtitle_attempts \
                  WHERE status IN('started','uncertain') ORDER BY id",
-                [],
-            )?,
-        );
-
-        push_maintenance_blocker(
-            &mut blockers,
-            "download_probe",
-            query_text_rows(
-                &connection,
+                false,
+            ),
+            (
+                "download_probe",
                 "SELECT value FROM settings WHERE key='download.probe_lease' AND value>?",
-                [&now_text],
-            )?,
-        );
-        let hold_record = connection
-            .query_row(
-                "SELECT owner,reason,acquired_at,heartbeat_at,expires_at \
-                 FROM maintenance_hold WHERE singleton=1",
-                [],
-                maintenance_hold_from_row,
-            )
-            .optional()?;
+                true,
+            ),
+        ] {
+            let text = |row: &rusqlite::Row<'_>| row.get::<_, String>(0);
+            let details = if timed {
+                query_rows(&connection, sql, [&now_text], text)?
+            } else {
+                query_rows(&connection, sql, [], text)?
+            };
+            push_maintenance_blocker(&mut blockers, kind, details);
+        }
+        let hold_record = stored_maintenance_hold(&connection)?;
         let hold = hold_record
             .as_ref()
             .filter(|hold| hold.expires_at > checked_at)
@@ -287,4 +228,16 @@ impl Database {
             blockers,
         })
     }
+}
+
+/// 读取维护锁单例行，不区分是否已到期。
+fn stored_maintenance_hold(connection: &Connection) -> rusqlite::Result<Option<MaintenanceHold>> {
+    connection
+        .query_row(
+            "SELECT owner,reason,acquired_at,heartbeat_at,expires_at \
+             FROM maintenance_hold WHERE singleton=1",
+            [],
+            maintenance_hold_from_row,
+        )
+        .optional()
 }

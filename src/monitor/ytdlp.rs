@@ -1,0 +1,342 @@
+//! yt-dlp 命令构造、元数据获取，以及 yt-dlp 错误的分类。
+
+use super::Monitor;
+use super::ResolvedChannel;
+use super::urls::{
+    canonicalize_youtube_video_url, normalize_channel_url, validate_youtube_video_id,
+};
+use crate::db::download_repair::{DownloadProfile, DownloadStage};
+use crate::{config::YoutubeConfig, db::Database, model::VideoMetadata, process::run_monitored};
+use anyhow::{Context, Result, bail};
+use serde_json::Value;
+use std::time::Duration;
+use thiserror::Error;
+use tokio::process::Command;
+
+#[derive(Debug, Error)]
+#[error("YouTube 下载失败")]
+pub(crate) struct YoutubeDownloadError;
+
+pub(crate) fn is_permanently_unavailable_source(error: &anyhow::Error) -> bool {
+    const PERMANENT_MARKERS: &[&str] = &[
+        "has been removed by the uploader",
+        "This video has been removed",
+        "Private video",
+        "This video is private",
+        "account associated with this video has been terminated",
+        "This video is no longer available",
+    ];
+    error.chain().any(|cause| {
+        let message = cause.to_string();
+        PERMANENT_MARKERS
+            .iter()
+            .any(|marker| message.contains(marker))
+    })
+}
+pub(crate) fn note_youtube_failure(
+    db: &Database,
+    stage: DownloadStage,
+    channel: Option<i64>,
+    video: &str,
+    error: anyhow::Error,
+) -> Result<anyhow::Error> {
+    let text = format!("{error:#}").to_ascii_lowercase();
+    if is_live_content_pending(&error)
+        || exceeds_duration_limit(&error)
+        || is_permanently_unavailable_source(&error)
+        || text.contains("members-only")
+        || text.contains("join this channel")
+    {
+        db.reset_download_streak(stage)?;
+        return Ok(error);
+    }
+    if let Some(channel) = channel {
+        db.note_download_failure(
+            stage,
+            crate::db::download_repair::FailureSample {
+                channel,
+                video: video.to_owned(),
+                parser: [
+                    "n challenge",
+                    "signature extraction",
+                    "signature solving",
+                    "nsig extraction",
+                    "challenge solving",
+                ]
+                .iter()
+                .any(|s| text.contains(s)),
+                at: chrono::Utc::now(),
+            },
+        )?;
+    }
+    Ok(error.context(YoutubeDownloadError))
+}
+
+pub(super) const YOUTUBE_EXTRACTOR_ARGS: &str = "youtube:player_client=web_creator";
+
+/// 构造带公共参数（YouTube 客户端、js 运行时、cookies）的 yt-dlp 命令，供各子命令复用。
+pub(crate) fn ytdlp_command(config: &YoutubeConfig, db: &Database) -> Result<Command> {
+    let profile = db.download_profile()?;
+    ytdlp_command_routed(config, &profile, profile.effective_family())
+}
+
+/// 显式指定地址族（`None` 为系统默认路由）；供路由复查绕开已保存的固定值。
+pub(super) fn ytdlp_command_routed(
+    config: &YoutubeConfig,
+    profile: &DownloadProfile,
+    family: Option<u8>,
+) -> Result<Command> {
+    anyhow::ensure!(matches!(family, None | Some(4 | 6)), "无效的下载地址族");
+    let mut cmd = Command::new(profile.executable(&config.yt_dlp)?);
+    if let Some(family) = family {
+        cmd.arg(if family == 4 { "-4" } else { "-6" });
+    }
+    // 2026-08 起默认的 web_safari 客户端会在服务器账号上稳定返回
+    // `The page needs to be reloaded`。字幕路径曾单独指定 web_creator，导致
+    // 字幕可用但元数据和原片下载仍失败。统一放在公共入口，确保发现、元数据、
+    // 字幕和原片下载使用同一客户端；GVS token 由已部署的 bgutil provider 生成。
+    cmd.args([
+        "--js-runtimes",
+        "node",
+        "--extractor-args",
+        YOUTUBE_EXTRACTOR_ARGS,
+    ]);
+    if config.cookies.exists() {
+        cmd.arg("--cookies").arg(&config.cookies);
+    }
+    Ok(cmd)
+}
+
+pub(super) const LIVE_CONTENT_PENDING_PREFIX: &str = "直播内容尚未就绪，暂不处理";
+
+/// 尚未就绪、需要稍后复查的 `live_status`。
+///
+/// - `is_live`：直播进行中，还没有完整回放
+/// - `is_upcoming`：预约中，尚未开始
+/// - `post_live`：直播刚结束，YouTube 仍在生成回放，此时下载会拿到残片
+///
+/// `was_live`（直播回放）不在此列——回放已经是完整视频，按普通视频搬运。
+pub(super) const LIVE_STATUS_NOT_READY: &[&str] = &["is_live", "is_upcoming", "post_live"];
+
+const DURATION_LIMIT_PREFIX: &str = "视频时长超过上限";
+
+/// 只让 yt-dlp 输出流水线实际使用的元数据字段。
+///
+/// `--dump-single-json` 会把直播回放的 HLS fragments/formats 全部展开；线上一条
+/// `post_live` 视频产生了约 74 MiB JSON，超过进程捕获上限后只剩尾部，稳定触发
+/// “yt-dlp 输出不是 JSON”。yt-dlp 的对象选择输出模板可以保留所需字段，同时把
+/// 输出压缩到几 KiB 以内。
+const VIDEO_METADATA_TEMPLATE: &str = "%(.{_type,id,title,description,uploader,upload_date,channel,channel_id,timestamp,duration,width,height,fps,thumbnail,webpage_url,live_status})j";
+
+/// 时长超限的视频永远不会变短，属于永久跳过（区别于直播的「稍后复查」）。
+pub fn exceeds_duration_limit(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.to_string().starts_with(DURATION_LIMIT_PREFIX))
+}
+
+/// 时长上限校验。`limit_seconds` 为 0 表示不限制；元数据缺少 duration 时放行
+/// （拿不到时长不作为拒绝理由，保持原有行为）。
+pub(super) fn validate_duration(duration: Option<f64>, limit_seconds: u64) -> Result<()> {
+    if limit_seconds == 0 {
+        return Ok(());
+    }
+    let Some(duration) = duration else {
+        return Ok(());
+    };
+    if duration > limit_seconds as f64 {
+        bail!(
+            "{DURATION_LIMIT_PREFIX}: {:.0}s > {limit_seconds}s",
+            duration
+        )
+    }
+    Ok(())
+}
+
+/// yt-dlp 在元数据阶段就会拒绝未开始的直播/预约事件（不返回 JSON，直接报错）。
+const LIVE_EVENT_NOT_STARTED_MARKERS: &[&str] = &[
+    "This live event will begin",
+    "This live stream will begin",
+    "has not yet started",
+    "This live event has ended",
+];
+
+pub fn is_live_content_pending(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        let message = cause.to_string();
+        if message.starts_with(LIVE_CONTENT_PENDING_PREFIX) {
+            return true;
+        }
+        contains_live_markers(&message)
+    })
+}
+
+/// 检测输出文本里是否有直播/预约特征（yt-dlp 的英文错误消息或元数据字段）。
+pub fn contains_live_markers(text: &str) -> bool {
+    LIVE_EVENT_NOT_STARTED_MARKERS
+        .iter()
+        .any(|marker| text.contains(marker))
+}
+
+pub(super) fn validate_single_video(v: &Value) -> Result<()> {
+    if v.get("_type").and_then(Value::as_str) == Some("playlist")
+        || v.get("entries").and_then(Value::as_array).is_some()
+    {
+        bail!("请输入单个 YouTube 视频 URL，不支持播放列表")
+    }
+    let live = v.get("live_status").and_then(Value::as_str);
+    if live.is_some_and(|status| LIVE_STATUS_NOT_READY.contains(&status)) {
+        bail!("{LIVE_CONTENT_PENDING_PREFIX}: {live:?}")
+    }
+    Ok(())
+}
+
+fn extract_thumbnail_url(v: &Value) -> Option<String> {
+    let thumbnails = v.get("thumbnails").and_then(Value::as_array);
+    // 优先选带尺寸的项里面积最大者（yt-dlp 通常把最高清缩略图列在首位）。
+    let best_sized = thumbnails.and_then(|items| {
+        items
+            .iter()
+            .filter_map(|item| {
+                let url = item.get("url")?.as_str()?;
+                let width = item.get("width")?.as_u64()?;
+                let height = item.get("height")?.as_u64()?;
+                Some((width.saturating_mul(height), url))
+            })
+            .max_by_key(|(area, _)| *area)
+            .map(|(_, url)| url.to_string())
+    });
+    if let Some(url) = best_sized {
+        return Some(url);
+    }
+    // 退而求其次：YouTube 选中图，或缩略图列表末尾项。
+    v.get("thumbnail")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            thumbnails?
+                .iter()
+                .rev()
+                .find_map(|item| item.get("url")?.as_str().map(str::to_string))
+        })
+}
+
+impl Monitor {
+    pub async fn resolve_channel(&self, url: &str) -> Result<ResolvedChannel> {
+        let normalized_url = normalize_channel_url(url)?;
+        let mut cmd = ytdlp_command(&self.config.youtube, &self.db)?;
+        cmd.args([
+            "--flat-playlist",
+            "--playlist-items",
+            "1",
+            "--dump-single-json",
+            "--skip-download",
+            &normalized_url,
+        ]);
+        let out = run_monitored(cmd, Duration::from_secs(90)).await?;
+        let v: Value = serde_json::from_str(out.stdout.trim()).context("yt-dlp 频道 JSON 无效")?;
+        let channel_id = v
+            .get("channel_id")
+            .or_else(|| v.get("uploader_id"))
+            .and_then(Value::as_str)
+            .context("无法解析 channel_id")?
+            .to_string();
+        let name = v
+            .get("channel")
+            .or_else(|| v.get("uploader"))
+            .and_then(Value::as_str)
+            .unwrap_or(&channel_id)
+            .to_string();
+        Ok(ResolvedChannel {
+            feed_url: format!("https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"),
+            channel_id,
+            name,
+            url: normalized_url,
+        })
+    }
+
+    /// 用指定地址族请求固定视频的元数据，只判断 YouTube 是否放行该路由。
+    pub async fn probe_route(&self, url: &str, family: Option<u8>) -> Result<()> {
+        let (_, canonical_url) = canonicalize_youtube_video_url(url)?;
+        let profile = self.db.download_profile()?;
+        let mut cmd = ytdlp_command_routed(&self.config.youtube, &profile, family)?;
+        cmd.args([
+            "--print",
+            "%(id)s",
+            "--skip-download",
+            "--no-playlist",
+            &canonical_url,
+        ]);
+        run_monitored(cmd, Duration::from_secs(120)).await?;
+        Ok(())
+    }
+
+    pub async fn fetch_metadata(&self, url: &str) -> Result<(VideoMetadata, u64, i64)> {
+        let (requested_video_id, canonical_url) = canonicalize_youtube_video_url(url)?;
+        let mut cmd = ytdlp_command(&self.config.youtube, &self.db)?;
+        cmd.args([
+            "--print",
+            VIDEO_METADATA_TEMPLATE,
+            "--skip-download",
+            "--no-playlist",
+            &canonical_url,
+        ]);
+        let out = run_monitored(cmd, Duration::from_secs(120)).await?;
+        let v: Value = match serde_json::from_str(out.stdout.trim()) {
+            Ok(v) => v,
+            Err(error) => {
+                // yt-dlp 对直播/预约内容可能不输出 JSON（原因在 stderr）；
+                // 解析失败时合并 stderr 检查直播特征，避免漏检导致反复重试。
+                let merged = format!("{}\n{}", out.stdout, out.stderr);
+                if contains_live_markers(&merged) {
+                    bail!("{LIVE_CONTENT_PENDING_PREFIX}: yt-dlp 无 JSON 输出")
+                }
+                return Err(error).context("yt-dlp 输出不是 JSON");
+            }
+        };
+        validate_single_video(&v)?;
+        validate_duration(
+            v.get("duration").and_then(Value::as_f64),
+            self.config.youtube.max_duration_seconds,
+        )?;
+        // 该值会直接成为下载目录组件；即使输入 URL 已校验，也不能信任 yt-dlp 输出。
+        let video_id = v
+            .get("id")
+            .and_then(Value::as_str)
+            .context("yt-dlp 未返回 YouTube video ID")?;
+        validate_youtube_video_id(video_id)?;
+        anyhow::ensure!(
+            video_id == requested_video_id,
+            "yt-dlp 返回的 video ID 与输入 URL 不一致: {video_id} != {requested_video_id}"
+        );
+        let text = |key: &str| v.get(key).and_then(Value::as_str).map(str::to_string);
+        Ok((
+            VideoMetadata {
+                id: video_id.into(),
+                url: canonical_url.clone(),
+                title: v["title"].as_str().unwrap_or("Untitled").into(),
+                description: text("description"),
+                uploader: v
+                    .get("uploader")
+                    .or_else(|| v.get("channel"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                youtube_published_at: None,
+                upload_date: text("upload_date"),
+                channel: text("channel"),
+                channel_id: text("channel_id"),
+                timestamp: v.get("timestamp").and_then(Value::as_i64),
+                duration: v.get("duration").and_then(Value::as_f64),
+                width: v.get("width").and_then(Value::as_i64),
+                height: v.get("height").and_then(Value::as_i64),
+                fps: v.get("fps").and_then(Value::as_f64),
+                thumbnail_url: extract_thumbnail_url(&v),
+                webpage_url: Some(canonical_url),
+                live_status: text("live_status"),
+                default_audio_language: None,
+            },
+            out.peak_rss_kib,
+            out.duration_ms,
+        ))
+    }
+}

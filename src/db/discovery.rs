@@ -52,12 +52,8 @@ impl Database {
         Ok(())
     }
     pub fn list_channels(&self) -> Result<Vec<Channel>> {
-        let c = self.conn();
-        let mut q = c.prepare(&format!(
-            "SELECT {CHANNEL_COLUMNS} FROM channels ORDER BY id"
-        ))?;
-        Ok(q.query_map([], channel_from_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?)
+        let sql = format!("SELECT {CHANNEL_COLUMNS} FROM channels ORDER BY id");
+        query_rows(&self.conn(), &sql, [], channel_from_row)
     }
 
     pub fn channel(&self, id: i64) -> Result<Channel> {
@@ -74,12 +70,27 @@ impl Database {
     /// 只返回已经到期的启用频道。时间统一存成 UTC RFC3339，使用固定毫秒精度，
     /// 因而 SQL 的字典序与时间顺序一致。
     pub fn list_due_channels(&self, now: DateTime<Utc>) -> Result<Vec<Channel>> {
-        let c = self.conn();
-        let mut q = c.prepare(&format!(
-            "SELECT {CHANNEL_COLUMNS} FROM channels WHERE enabled=1 AND (next_poll_at IS NULL OR next_poll_at<=?) ORDER BY CASE priority WHEN 'priority' THEN 0 ELSE 1 END,COALESCE(next_poll_at,''),id"
-        ))?;
-        Ok(q.query_map([format_timestamp(now)], channel_from_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?)
+        self.list_due_channels_by_column("next_poll_at", now)
+    }
+
+    pub fn list_due_data_api_channels(&self, now: DateTime<Utc>) -> Result<Vec<Channel>> {
+        self.list_due_channels_by_column("next_data_api_poll_at", now)
+    }
+
+    fn list_due_channels_by_column(
+        &self,
+        column: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Channel>> {
+        let sql = format!(
+            "SELECT {CHANNEL_COLUMNS} FROM channels WHERE enabled=1 AND ({column} IS NULL OR {column}<=?) ORDER BY CASE priority WHEN 'priority' THEN 0 ELSE 1 END,COALESCE({column},''),id"
+        );
+        query_rows(
+            &self.conn(),
+            &sql,
+            [format_timestamp(now)],
+            channel_from_row,
+        )
     }
 
     pub fn list_due_priority_channels(&self, now: DateTime<Utc>) -> Result<Vec<Channel>> {
@@ -95,24 +106,15 @@ impl Database {
         now: DateTime<Utc>,
         priority: ChannelPriority,
     ) -> Result<Vec<Channel>> {
-        let c = self.conn();
-        let mut q = c.prepare(&format!(
+        let sql = format!(
             "SELECT {CHANNEL_COLUMNS} FROM channels WHERE enabled=1 AND priority=? AND (next_poll_at IS NULL OR next_poll_at<=?) ORDER BY COALESCE(next_poll_at,''),id"
-        ))?;
-        Ok(q.query_map(
+        );
+        query_rows(
+            &self.conn(),
+            &sql,
             params![priority.to_string(), format_timestamp(now)],
             channel_from_row,
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()?)
-    }
-
-    pub fn list_due_data_api_channels(&self, now: DateTime<Utc>) -> Result<Vec<Channel>> {
-        let c = self.conn();
-        let mut q = c.prepare(&format!(
-            "SELECT {CHANNEL_COLUMNS} FROM channels WHERE enabled=1 AND (next_data_api_poll_at IS NULL OR next_data_api_poll_at<=?) ORDER BY CASE priority WHEN 'priority' THEN 0 ELSE 1 END,COALESCE(next_data_api_poll_at,''),id"
-        ))?;
-        Ok(q.query_map([format_timestamp(now)], channel_from_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?)
+        )
     }
 
     pub fn schedule_data_api_poll(
@@ -121,67 +123,70 @@ impl Database {
         next_poll_at: DateTime<Utc>,
         etag: Option<&str>,
     ) -> Result<()> {
-        let changed = match etag {
-            Some(etag) => self.conn().execute(
+        match etag {
+            Some(etag) => self.update_channel(
+                id,
                 "UPDATE channels SET next_data_api_poll_at=?,data_api_etag=? WHERE id=?",
                 params![format_timestamp(next_poll_at), etag, id],
-            )?,
-            None => self.conn().execute(
+            ),
+            None => self.update_channel(
+                id,
                 "UPDATE channels SET next_data_api_poll_at=? WHERE id=?",
                 params![format_timestamp(next_poll_at), id],
-            )?,
-        };
-        if changed == 0 {
-            anyhow::bail!("频道不存在: {id}")
+            ),
         }
+    }
+
+    /// 按主键更新频道；没有命中任何行说明频道不存在。
+    fn update_channel(&self, id: i64, sql: &str, params: impl rusqlite::Params) -> Result<()> {
+        let changed = self.conn().execute(sql, params)?;
+        anyhow::ensure!(changed != 0, "频道不存在: {id}");
+        Ok(())
+    }
+
+    fn update_candidate(
+        &self,
+        video_id: &str,
+        sql: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<()> {
+        let changed = self.conn().execute(sql, params)?;
+        anyhow::ensure!(changed != 0, "候选视频不存在: {video_id}");
         Ok(())
     }
 
     pub fn set_channel_data_api_etag(&self, id: i64, etag: &str) -> Result<()> {
-        let changed = self.conn().execute(
+        self.update_channel(
+            id,
             "UPDATE channels SET data_api_etag=? WHERE id=?",
             params![etag, id],
-        )?;
-        if changed == 0 {
-            anyhow::bail!("频道不存在: {id}")
-        }
-        Ok(())
+        )
     }
 
     pub fn channel_publication_history(&self, id: i64) -> Result<Vec<DateTime<Utc>>> {
-        let c = self.conn();
-        let mut q = c.prepare(
+        query_rows(
+            &self.conn(),
             "SELECT published_at FROM jobs WHERE channel_id=? AND published_at IS NOT NULL ORDER BY published_at",
-        )?;
-        Ok(q.query_map([id], |row| parse(row.get(0)?))?
-            .collect::<rusqlite::Result<Vec<_>>>()?)
+            [id],
+            |row| parse(row.get(0)?),
+        )
     }
 
     pub fn channel_feed(&self, id: i64) -> Result<String> {
-        Ok(self
-            .conn()
-            .query_row("SELECT feed_url FROM channels WHERE id=?", [id], |r| {
-                r.get(0)
-            })?)
+        self.channel_column("feed_url", id)
     }
     pub fn channel_url(&self, id: i64) -> Result<String> {
-        Ok(self
-            .conn()
-            .query_row("SELECT url FROM channels WHERE id=?", [id], |r| r.get(0))?)
+        self.channel_column("url", id)
     }
     pub fn channel_baseline(&self, id: i64) -> Result<Option<DateTime<Utc>>> {
-        Ok(parse_opt(self.conn().query_row(
-            "SELECT baseline_at FROM channels WHERE id=?",
-            [id],
-            |r| r.get(0),
-        )?)?)
+        Ok(parse_opt(self.channel_column("baseline_at", id)?)?)
     }
     pub fn channel_consecutive_failures(&self, id: i64) -> Result<u32> {
-        Ok(self.conn().query_row(
-            "SELECT consecutive_failures FROM channels WHERE id=?",
-            [id],
-            |row| row.get(0),
-        )?)
+        self.channel_column("consecutive_failures", id)
+    }
+    fn channel_column<T: rusqlite::types::FromSql>(&self, column: &str, id: i64) -> Result<T> {
+        let sql = format!("SELECT {column} FROM channels WHERE id=?");
+        Ok(self.conn().query_row(&sql, [id], |r| r.get(0))?)
     }
     pub fn set_channel_uploads_playlist(
         &self,
@@ -192,9 +197,7 @@ impl Database {
             "UPDATE channels SET uploads_playlist_id=? WHERE youtube_channel_id=?",
             params![uploads_playlist_id, youtube_channel_id],
         )?;
-        if changed == 0 {
-            anyhow::bail!("YouTube 频道不存在: {youtube_channel_id}")
-        }
+        anyhow::ensure!(changed != 0, "YouTube 频道不存在: {youtube_channel_id}");
         Ok(())
     }
 
@@ -219,42 +222,35 @@ impl Database {
     }
 
     pub fn due_websub_channels(&self, renew_before: DateTime<Utc>) -> Result<Vec<WebSubChannel>> {
-        let c = self.conn();
-        let mut q = c.prepare(&format!(
+        let sql = format!(
             "SELECT {WEBSUB_CHANNEL_COLUMNS} FROM channels WHERE enabled=1 AND (websub_lease_expires_at IS NULL OR websub_lease_expires_at<=?) ORDER BY id"
-        ))?;
-        Ok(
-            q.query_map([format_timestamp(renew_before)], websub_channel_from_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?,
-        )
+        );
+        let renew_before = format_timestamp(renew_before);
+        query_rows(&self.conn(), &sql, [renew_before], websub_channel_from_row)
     }
 
     pub fn list_websub_channels(&self) -> Result<Vec<WebSubChannel>> {
-        let c = self.conn();
-        let mut q = c.prepare(&format!(
-            "SELECT {WEBSUB_CHANNEL_COLUMNS} FROM channels ORDER BY id"
-        ))?;
-        Ok(q.query_map([], websub_channel_from_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?)
+        let sql = format!("SELECT {WEBSUB_CHANNEL_COLUMNS} FROM channels ORDER BY id");
+        query_rows(&self.conn(), &sql, [], websub_channel_from_row)
     }
 
     pub fn websub_channel(&self, identifier: &str) -> Result<Option<WebSubChannel>> {
-        let c = self.conn();
-        if let Ok(id) = identifier.parse::<i64>() {
-            return Ok(c
-                .query_row(
-                    &format!("SELECT {WEBSUB_CHANNEL_COLUMNS} FROM channels WHERE id=?"),
-                    [id],
-                    websub_channel_from_row,
-                )
-                .optional()?);
+        match identifier.parse::<i64>() {
+            Ok(id) => self.websub_channel_where("id=?", [id]),
+            Err(_) => self.websub_channel_where("youtube_channel_id=?", [identifier]),
         }
-        Ok(c.query_row(
-            &format!("SELECT {WEBSUB_CHANNEL_COLUMNS} FROM channels WHERE youtube_channel_id=?"),
-            [identifier],
-            websub_channel_from_row,
-        )
-        .optional()?)
+    }
+
+    fn websub_channel_where(
+        &self,
+        filter: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Option<WebSubChannel>> {
+        let sql = format!("SELECT {WEBSUB_CHANNEL_COLUMNS} FROM channels WHERE {filter}");
+        Ok(self
+            .conn()
+            .query_row(&sql, params, websub_channel_from_row)
+            .optional()?)
     }
 
     pub fn ensure_websub_credentials(
@@ -268,9 +264,7 @@ impl Database {
             "UPDATE channels SET websub_callback_path=COALESCE(websub_callback_path,?),websub_secret=COALESCE(websub_secret,?) WHERE id=?",
             params![callback_path, secret, id],
         )?;
-        if changed == 0 {
-            anyhow::bail!("频道不存在: {id}")
-        }
+        anyhow::ensure!(changed != 0, "频道不存在: {id}");
         Ok(c.query_row(
             &format!("SELECT {WEBSUB_CHANNEL_COLUMNS} FROM channels WHERE id=?"),
             [id],
@@ -279,25 +273,15 @@ impl Database {
     }
 
     pub fn websub_channel_by_callback(&self, callback_path: &str) -> Result<Option<WebSubChannel>> {
-        Ok(self
-            .conn()
-            .query_row(
-                &format!("SELECT {WEBSUB_CHANNEL_COLUMNS} FROM channels WHERE enabled=1 AND websub_callback_path=?"),
-                [callback_path],
-                websub_channel_from_row,
-            )
-            .optional()?)
+        self.websub_channel_where("enabled=1 AND websub_callback_path=?", [callback_path])
     }
 
     pub fn mark_websub_lease(&self, id: i64, lease_expires_at: DateTime<Utc>) -> Result<()> {
-        let changed = self.conn().execute(
+        self.update_channel(
+            id,
             "UPDATE channels SET websub_lease_expires_at=? WHERE id=?",
             params![format_timestamp(lease_expires_at), id],
-        )?;
-        if changed == 0 {
-            anyhow::bail!("频道不存在: {id}")
-        }
-        Ok(())
+        )
     }
 
     pub fn mark_websub_received(
@@ -306,50 +290,38 @@ impl Database {
         received_at: DateTime<Utc>,
         next_data_api_poll_at: DateTime<Utc>,
     ) -> Result<()> {
-        let changed = self.conn().execute(
+        self.update_channel(
+            id,
             "UPDATE channels SET websub_last_received_at=?,next_data_api_poll_at=? WHERE id=?",
             params![
                 format_timestamp(received_at),
                 format_timestamp(next_data_api_poll_at),
                 id
             ],
-        )?;
-        if changed == 0 {
-            anyhow::bail!("频道不存在: {id}")
-        }
-        Ok(())
+        )
     }
     pub fn set_channel_enabled(&self, id: i64, enabled: bool) -> Result<()> {
-        let changed = self.conn().execute(
+        self.update_channel(
+            id,
             "UPDATE channels SET enabled=? WHERE id=?",
             params![enabled as i64, id],
-        )?;
-        if changed == 0 {
-            anyhow::bail!("频道不存在: {id}")
-        }
-        Ok(())
+        )
     }
     pub fn set_channel_transfer_mode(&self, id: i64, transfer_mode: TransferMode) -> Result<()> {
-        let changed = self.conn().execute(
+        self.update_channel(
+            id,
             "UPDATE channels SET transfer_mode=? WHERE id=?",
             params![transfer_mode.to_string(), id],
-        )?;
-        if changed == 0 {
-            anyhow::bail!("频道不存在: {id}")
-        }
-        Ok(())
+        )
     }
 
     pub fn set_channel_priority(&self, id: i64, priority: ChannelPriority) -> Result<()> {
         let now = format_timestamp(Utc::now());
-        let changed = self.conn().execute(
+        self.update_channel(
+            id,
             "UPDATE channels SET priority=?,next_poll_at=?,next_data_api_poll_at=? WHERE id=?",
             params![priority.to_string(), now, now, id],
-        )?;
-        if changed == 0 {
-            anyhow::bail!("频道不存在: {id}")
-        }
-        Ok(())
+        )
     }
 
     /// 一次频道轮询唯一的状态提交点。
@@ -373,40 +345,25 @@ impl Database {
                 id
             ],
         )?;
-        if changed == 0 {
-            anyhow::bail!("频道不存在: {id}")
-        }
+        anyhow::ensure!(changed != 0, "频道不存在: {id}");
         Ok(())
     }
 
     /// 熔断时把未获探针名额的频道推迟到熔断结束，不把它记成一次失败。
     pub fn defer_channel_poll_until(&self, id: i64, next_poll_at: DateTime<Utc>) -> Result<()> {
-        let changed = self.conn().execute(
+        self.update_channel(
+            id,
             "UPDATE channels SET next_poll_at=? WHERE id=?",
             params![format_timestamp(next_poll_at), id],
-        )?;
-        if changed == 0 {
-            anyhow::bail!("频道不存在: {id}")
-        }
-        Ok(())
+        )
     }
 
     pub fn get_discovery_state(&self, key: &str) -> Result<Option<String>> {
-        Ok(self
-            .conn()
-            .query_row(
-                "SELECT value FROM discovery_state WHERE key=?",
-                [key],
-                |row| row.get(0),
-            )
-            .optional()?)
+        Ok(discovery_state_value(&self.conn(), key)?)
     }
 
     pub fn set_discovery_state(&self, key: &str, value: &str) -> Result<()> {
-        self.conn().execute(
-            "INSERT INTO discovery_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            params![key, value],
-        )?;
+        upsert_discovery_state(&self.conn(), key, value)?;
         Ok(())
     }
 
@@ -437,20 +394,8 @@ impl Database {
     ) -> Result<DiscoveryQuota> {
         let mut c = self.conn();
         let tx = c.transaction()?;
-        let raw_used = tx
-            .query_row(
-                "SELECT value FROM discovery_state WHERE key='quota_used_today'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        let raw_reset = tx
-            .query_row(
-                "SELECT value FROM discovery_state WHERE key='quota_reset_at'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
+        let raw_used = discovery_state_value(&tx, "quota_used_today")?;
+        let raw_reset = discovery_state_value(&tx, "quota_reset_at")?;
         let stored_reset = match raw_reset.as_deref() {
             Some(value) => match DateTime::parse_from_rfc3339(value) {
                 Ok(reset_at) => Some(reset_at.with_timezone(&Utc)),
@@ -491,14 +436,8 @@ impl Database {
         } else if allowed {
             used = used.saturating_add(units);
         }
-        tx.execute(
-            "INSERT INTO discovery_state(key,value) VALUES('quota_used_today',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [used.to_string()],
-        )?;
-        tx.execute(
-            "INSERT INTO discovery_state(key,value) VALUES('quota_reset_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [format_timestamp(reset_at)],
-        )?;
+        upsert_discovery_state(&tx, "quota_used_today", &used.to_string())?;
+        upsert_discovery_state(&tx, "quota_reset_at", &format_timestamp(reset_at))?;
         tx.commit()?;
         Ok(DiscoveryQuota {
             used,
@@ -555,19 +494,19 @@ impl Database {
         now: DateTime<Utc>,
         limit: usize,
     ) -> Result<Vec<VideoCandidate>> {
-        let c = self.conn();
-        let mut q = c.prepare(&format!(
+        let sql = format!(
             "SELECT {CANDIDATE_COLUMNS} FROM video_candidates
              LEFT JOIN channels ON channels.id=video_candidates.channel_id
              WHERE (gate_state='pending' OR (gate_state='deferred' AND next_gate_at<=?1))
                AND (?2 IS NULL OR video_candidates.channel_id=?2)
              ORDER BY CASE channels.priority WHEN 'priority' THEN 1 ELSE 0 END DESC,discovered_at LIMIT ?3"
-        ))?;
-        Ok(q.query_map(
+        );
+        query_rows(
+            &self.conn(),
+            &sql,
             params![format_timestamp(now), channel_id, limit as i64],
             candidate_from_row,
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()?)
+        )
     }
 
     pub fn mark_video_candidate_source_language(
@@ -576,14 +515,11 @@ impl Database {
         source_language: Option<&str>,
         mismatch: bool,
     ) -> Result<()> {
-        let changed = self.conn().execute(
+        self.update_candidate(
+            video_id,
             "UPDATE video_candidates SET source_language=?,source_language_mismatch=? WHERE video_id=?",
             params![source_language, mismatch as i64, video_id],
-        )?;
-        if changed == 0 {
-            anyhow::bail!("候选视频不存在: {video_id}")
-        }
-        Ok(())
+        )
     }
 
     pub fn defer_video_candidate(
@@ -592,25 +528,19 @@ impl Database {
         next_gate_at: DateTime<Utc>,
         error: &str,
     ) -> Result<()> {
-        let changed = self.conn().execute(
+        self.update_candidate(
+            video_id,
             "UPDATE video_candidates SET gate_state='deferred',gate_attempts=gate_attempts+1,next_gate_at=?,last_error=? WHERE video_id=?",
             params![format_timestamp(next_gate_at), error, video_id],
-        )?;
-        if changed == 0 {
-            anyhow::bail!("候选视频不存在: {video_id}")
-        }
-        Ok(())
+        )
     }
 
     pub fn reject_video_candidate(&self, video_id: &str, error: &str) -> Result<()> {
-        let changed = self.conn().execute(
+        self.update_candidate(
+            video_id,
             "UPDATE video_candidates SET gate_state='rejected',gate_attempts=gate_attempts+1,next_gate_at=NULL,last_error=? WHERE video_id=?",
             params![error, video_id],
-        )?;
-        if changed == 0 {
-            anyhow::bail!("候选视频不存在: {video_id}")
-        }
-        Ok(())
+        )
     }
 
     /// 创建任务与候选晋级在同一事务里完成。任务已存在时仍把候选标成 promoted，
@@ -668,9 +598,7 @@ impl Database {
                 candidate.video_id
             ],
         )?;
-        if changed == 0 {
-            anyhow::bail!("候选视频不存在: {}", candidate.video_id)
-        }
+        anyhow::ensure!(changed != 0, "候选视频不存在: {}", candidate.video_id);
         tx.commit()?;
         Ok(created)
     }
@@ -713,4 +641,25 @@ impl Database {
         )?;
         Ok(())
     }
+}
+
+fn discovery_state_value(connection: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    connection
+        .query_row(
+            "SELECT value FROM discovery_state WHERE key=?",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()
+}
+
+fn upsert_discovery_state(
+    connection: &Connection,
+    key: &str,
+    value: &str,
+) -> rusqlite::Result<usize> {
+    connection.execute(
+        "INSERT INTO discovery_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![key, value],
+    )
 }

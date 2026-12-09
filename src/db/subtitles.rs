@@ -3,14 +3,7 @@ use super::{rows::format_timestamp, *};
 impl Database {
     /// 原子领取下一条到期的 CC 字幕任务。状态保持 pending，领取权由租约区分。
     pub fn claim_next_pending_subtitle_job(&self, max_attempts: i64) -> Result<Option<Job>> {
-        self.claim_next_pending_subtitle_job_at(max_attempts, Utc::now())
-    }
-
-    pub(crate) fn claim_next_pending_subtitle_job_at(
-        &self,
-        max_attempts: i64,
-        now: DateTime<Utc>,
-    ) -> Result<Option<Job>> {
+        let now = Utc::now();
         let now_text = format_timestamp(now);
         let sql = format!(
             "UPDATE jobs SET claim_kind='{SUBTITLE_CLAIM_KIND}',claim_owner=?1,claim_expires_at=?2,updated_at=?3 \
@@ -60,22 +53,7 @@ impl Database {
 
     /// 返回会阻止再次提交的字幕 attempt。rejected 是唯一允许新 attempt 的终态。
     pub(crate) fn blocking_subtitle_attempt(&self, id: &str) -> Result<Option<SubtitleAttempt>> {
-        self.conn()
-            .query_row(
-                "SELECT id,bvid,status FROM subtitle_attempts \
-                 WHERE job_id=? AND status<>'rejected' \
-                 ORDER BY started_at DESC,id DESC LIMIT 1",
-                [id],
-                |row| {
-                    Ok(SubtitleAttempt {
-                        id: row.get(0)?,
-                        bvid: row.get(1)?,
-                        status: row.get(2)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(Into::into)
+        Ok(blocking_subtitle_attempt(&self.conn(), id)?)
     }
 
     /// 真正调用字幕提交接口前创建 attempt；若已有非 rejected attempt，只允许查询。
@@ -98,22 +76,7 @@ impl Database {
         if !claim_valid {
             anyhow::bail!("任务 {id} 的字幕领取权已丢失或 BVID 已改变")
         }
-        let blocking = tx
-            .query_row(
-                "SELECT id,bvid,status FROM subtitle_attempts \
-                 WHERE job_id=? AND status<>'rejected' \
-                 ORDER BY started_at DESC,id DESC LIMIT 1",
-                [id],
-                |row| {
-                    Ok(SubtitleAttempt {
-                        id: row.get(0)?,
-                        bvid: row.get(1)?,
-                        status: row.get(2)?,
-                    })
-                },
-            )
-            .optional()?;
-        if let Some(blocking) = blocking {
+        if let Some(blocking) = blocking_subtitle_attempt(&tx, id)? {
             tx.commit()?;
             return Ok(SubtitleAttemptDecision::QueryOnly(blocking));
         }
@@ -138,9 +101,7 @@ impl Database {
              WHERE id=? AND job_id=? AND status='started'",
             params![detail, format_timestamp(Utc::now()), attempt_id, id],
         )?;
-        if changed != 1 {
-            anyhow::bail!("任务 {id} 的字幕 attempt {attempt_id} 已失效")
-        }
+        anyhow::ensure!(changed == 1, "任务 {id} 的字幕 attempt {attempt_id} 已失效");
         Ok(())
     }
 
@@ -156,9 +117,7 @@ impl Database {
              WHERE id=? AND job_id=? AND status IN('started','uncertain')",
             params![detail, format_timestamp(Utc::now()), attempt_id, id],
         )?;
-        if changed != 1 {
-            anyhow::bail!("任务 {id} 的字幕 attempt {attempt_id} 已失效")
-        }
+        anyhow::ensure!(changed == 1, "任务 {id} 的字幕 attempt {attempt_id} 已失效");
         Ok(())
     }
 
@@ -231,9 +190,10 @@ impl Database {
                 self.claim_owner.as_ref()
             ],
         )?;
-        if attempt_changed != 1 || job_changed != 1 {
-            anyhow::bail!("任务 {id} 的字幕 attempt {attempt_id} {failure_reason}")
-        }
+        anyhow::ensure!(
+            attempt_changed == 1 && job_changed == 1,
+            "任务 {id} 的字幕 attempt {attempt_id} {failure_reason}"
+        );
         tx.commit()?;
         Ok(())
     }
@@ -257,9 +217,7 @@ impl Database {
                 self.claim_owner.as_ref()
             ],
         )?;
-        if changed != 1 {
-            anyhow::bail!("任务 {id} 的字幕领取权已丢失")
-        }
+        anyhow::ensure!(changed == 1, "任务 {id} 的字幕领取权已丢失");
         Ok(())
     }
 
@@ -281,9 +239,7 @@ impl Database {
                 self.claim_owner.as_ref()
             ],
         )?;
-        if changed != 1 {
-            anyhow::bail!("任务 {id} 的字幕领取权已丢失")
-        }
+        anyhow::ensure!(changed == 1, "任务 {id} 的字幕领取权已丢失");
         Ok(())
     }
 
@@ -299,9 +255,7 @@ impl Database {
                 self.claim_owner.as_ref()
             ],
         )?;
-        if changed != 1 {
-            anyhow::bail!("任务 {id} 的字幕领取权已丢失")
-        }
+        anyhow::ensure!(changed == 1, "任务 {id} 的字幕领取权已丢失");
         Ok(())
     }
 
@@ -314,9 +268,28 @@ impl Database {
                AND (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at<=?)",
             params![&now, &now, id, &now],
         )?;
-        if changed == 0 {
-            anyhow::bail!("任务不在待补字幕状态: {id}")
-        }
+        anyhow::ensure!(changed != 0, "任务不在待补字幕状态: {id}");
         Ok(())
     }
+}
+
+fn blocking_subtitle_attempt(
+    connection: &Connection,
+    job_id: &str,
+) -> rusqlite::Result<Option<SubtitleAttempt>> {
+    connection
+        .query_row(
+            "SELECT id,bvid,status FROM subtitle_attempts \
+             WHERE job_id=? AND status<>'rejected' \
+             ORDER BY started_at DESC,id DESC LIMIT 1",
+            [job_id],
+            |row| {
+                Ok(SubtitleAttempt {
+                    id: row.get(0)?,
+                    bvid: row.get(1)?,
+                    status: row.get(2)?,
+                })
+            },
+        )
+        .optional()
 }

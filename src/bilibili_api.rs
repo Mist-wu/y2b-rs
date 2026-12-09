@@ -84,6 +84,17 @@ async fn response_json(response: reqwest::Response) -> Result<serde_json::Value>
         .with_context(|| format!("解析 Bilibili API 响应失败: {}", body_snippet(&body)))
 }
 
+fn ensure_code_ok(value: &serde_json::Value, action: &str) -> Result<()> {
+    if value["code"].as_i64() != Some(0) {
+        bail!(
+            "{action}失败: code={} {}",
+            value["code"],
+            value["message"].as_str().unwrap_or("")
+        )
+    }
+    Ok(())
+}
+
 fn language_matches(actual: &str, requested: &str) -> bool {
     // B站的 lan 不是可以按语言族折叠的普通 BCP 47 标签：`zh` 表示投稿者
     // 提交的中文 CC，`zh-CN` 表示平台自动翻译。若用前缀匹配，自动翻译会被
@@ -133,13 +144,7 @@ impl BiliSubtitleClient {
             .send()
             .await?;
         let value = response_json(resp).await?;
-        if value["code"].as_i64() != Some(0) {
-            bail!(
-                "查询稿件 {bvid} 失败: code={} {}",
-                value["code"],
-                value["message"].as_str().unwrap_or("")
-            )
-        }
+        ensure_code_ok(&value, &format!("查询稿件 {bvid} "))?;
         Ok(VideoView {
             aid: value["data"]["aid"].as_i64().context("响应缺少 aid")?,
             cid: value["data"]["cid"].as_i64().context("响应缺少 cid")?,
@@ -164,13 +169,7 @@ impl BiliSubtitleClient {
             .send()
             .await?;
         let value = response_json(resp).await?;
-        if value["code"].as_i64() != Some(0) {
-            bail!(
-                "查询字幕语言失败: code={} {}",
-                value["code"],
-                value["message"].as_str().unwrap_or("")
-            )
-        }
+        ensure_code_ok(&value, "查询字幕语言")?;
         Ok(value["data"]["lans"]
             .as_array()
             .map(|lans| {

@@ -320,13 +320,7 @@ fn refine_rolling_blocks(blocks: Vec<VttBlock>) -> Vec<Cue> {
         if stripped.is_empty() {
             continue;
         }
-        let inline_source = block
-            .inline_parts
-            .iter()
-            .map(|cue| cue.source.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !block.inline_parts.is_empty() && inline_source == stripped {
+        if !block.inline_parts.is_empty() && joined_source(&block.inline_parts) == stripped {
             out.extend(block.inline_parts);
             continue;
         }
@@ -381,13 +375,14 @@ fn merge_atom(cues: &[Cue]) -> Option<Cue> {
     Some(Cue {
         start: cues.first()?.start,
         end: cues.last()?.end,
-        source: cues
-            .iter()
-            .map(|cue| cue.source.as_str())
-            .collect::<Vec<_>>()
-            .join(" "),
+        source: joined_source(cues),
         translation: None,
     })
+}
+
+fn joined_source(cues: &[Cue]) -> String {
+    let sources: Vec<_> = cues.iter().map(|cue| cue.source.as_str()).collect();
+    sources.join(" ")
 }
 
 fn group_inline_atoms(cues: Vec<Cue>) -> Vec<Cue> {
@@ -415,9 +410,7 @@ fn group_inline_atoms(cues: Vec<Cue>) -> Vec<Cue> {
             current.clear();
         }
     }
-    if !current.is_empty() {
-        output.extend(merge_atom(&current));
-    }
+    output.extend(merge_atom(&current));
     output
 }
 
@@ -473,15 +466,10 @@ pub fn apply_ranges(cues: &[Cue], ranges: &[(usize, usize)]) -> Result<Vec<Cue>>
         if start != expected || end < start || end >= cues.len() {
             bail!("分句范围不连续或越界: {start}..{end}, expected={expected}")
         }
-        let source = cues[start..=end]
-            .iter()
-            .map(|x| x.source.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
         out.push(Cue {
             start: cues[start].start,
             end: cues[end].end,
-            source,
+            source: joined_source(&cues[start..=end]),
             translation: None,
         });
         expected = end + 1;

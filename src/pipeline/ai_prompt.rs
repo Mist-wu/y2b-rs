@@ -62,6 +62,15 @@ fn terms(layer: &Value) -> Vec<Term> {
         .collect()
 }
 
+fn select_terms(selected: &mut BTreeMap<String, (String, String)>, terms: &[Term], text: &str) {
+    for term in terms.iter().filter(|term| term.matches(text)) {
+        selected.insert(
+            term.normalized.clone(),
+            (term.source.clone(), term.translation.clone()),
+        );
+    }
+}
+
 impl PromptPolicy {
     pub(super) fn load(path: &Path) -> Result<Self> {
         let prompt_path = path.with_file_name("system-prompt.txt");
@@ -135,14 +144,7 @@ impl PromptPolicy {
     fn glossary(&self, input: &str) -> Value {
         let normalized = normalize(input);
         let mut selected = BTreeMap::new();
-        for term in &self.terms {
-            if term.matches(&normalized) {
-                selected.insert(
-                    term.normalized.clone(),
-                    (term.source.clone(), term.translation.clone()),
-                );
-            }
-        }
+        select_terms(&mut selected, &self.terms, &normalized);
         for pattern in &self.patterns {
             for captures in pattern.regex.captures_iter(input) {
                 let matched = captures.get(1).expect("regex term capture");
@@ -168,14 +170,7 @@ impl PromptPolicy {
                 );
             }
         }
-        for term in &self.curated {
-            if term.matches(&normalized) {
-                selected.insert(
-                    term.normalized.clone(),
-                    (term.source.clone(), term.translation.clone()),
-                );
-            }
-        }
+        select_terms(&mut selected, &self.curated, &normalized);
         Value::Object(
             selected
                 .into_values()

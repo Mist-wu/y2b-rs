@@ -430,7 +430,6 @@ fn maintenance_hold_refuses_prepare_upload_and_subtitle_claims_until_expiry() {
         db.acquire_maintenance_hold("deploy:claims", "验证队列暂停", 300)
             .unwrap()
     );
-    assert!(db.next_queued_job().unwrap().is_none());
     assert!(db.claim_next_prepare_job().unwrap().is_none());
     assert!(db.claim_prepare_job(&prepare_id).unwrap().is_none());
     assert!(db.next_ready_to_upload_job().unwrap().is_none());

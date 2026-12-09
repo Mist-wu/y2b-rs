@@ -230,9 +230,13 @@ impl YoutubeDataApi {
     }
 
     pub fn quota_status(&self) -> Result<DiscoveryQuota, YoutubeApiError> {
+        self.consume_quota(0)
+    }
+
+    fn consume_quota(&self, units: u32) -> Result<DiscoveryQuota, YoutubeApiError> {
         let now = Utc::now();
         self.db
-            .consume_discovery_quota(0, YOUTUBE_DAILY_QUOTA, now, next_pacific_midnight(now)?)
+            .consume_discovery_quota(units, YOUTUBE_DAILY_QUOTA, now, next_pacific_midnight(now)?)
             .map_err(YoutubeApiError::State)
     }
 
@@ -358,12 +362,7 @@ impl YoutubeDataApi {
     ) -> Result<T, YoutubeApiError> {
         let response = self.get_response(path, query, None).await?;
         if response.not_modified {
-            return Err(YoutubeApiError::InvalidResponse(serde_json::Error::io(
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!("{path} 未使用 ETag 却返回 304"),
-                ),
-            )));
+            return Err(invalid_response(format!("{path} 未使用 ETag 却返回 304")));
         }
         Ok(serde_json::from_slice(&response.body)?)
     }
@@ -433,11 +432,7 @@ impl YoutubeDataApi {
     }
 
     fn reserve_quota(&self) -> Result<DiscoveryQuota, YoutubeApiError> {
-        let now = Utc::now();
-        let quota = self
-            .db
-            .consume_discovery_quota(1, YOUTUBE_DAILY_QUOTA, now, next_pacific_midnight(now)?)
-            .map_err(YoutubeApiError::State)?;
+        let quota = self.consume_quota(1)?;
         if !quota.allowed {
             return Err(YoutubeApiError::LocalQuota {
                 used: quota.used,
@@ -484,6 +479,13 @@ impl YoutubeDataApi {
             )
             .map_err(YoutubeApiError::State)
     }
+}
+
+fn invalid_response(message: String) -> YoutubeApiError {
+    YoutubeApiError::InvalidResponse(serde_json::Error::io(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        message,
+    )))
 }
 
 fn api_error_detail(body: &[u8]) -> (String, bool) {
@@ -613,12 +615,8 @@ struct VideoItem {
 
 impl VideoItem {
     fn into_metadata(self) -> Result<VideoMetadata, YoutubeApiError> {
-        let duration = parse_iso8601_duration(&self.content_details.duration).ok_or_else(|| {
-            YoutubeApiError::InvalidResponse(serde_json::Error::io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("无法解析视频 {} 的 duration", self.id),
-            )))
-        })?;
+        let duration = parse_iso8601_duration(&self.content_details.duration)
+            .ok_or_else(|| invalid_response(format!("无法解析视频 {} 的 duration", self.id)))?;
         let live = self.live_streaming_details.as_ref();
         let live_status = match self.snippet.live_broadcast_content.as_deref() {
             Some("live") => "is_live",

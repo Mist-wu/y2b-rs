@@ -251,14 +251,7 @@ impl Pipeline {
         Ok(parse_creator_archives(&output.stdout))
     }
 
-    /// 人工判定这次投稿从未落地，把 `upload_uncertain` 任务退回重投。
-    ///
-    /// `reconcile_uncertain_upload` 只能确认「投上去了」；投稿真的失败时它必然
-    /// 报证据不足，而 `upload_attempts` 里那行 `uncertain` 是 maintenance 的永久
-    /// blocker，会一直挡住部署。这条出口仍然先查创作中心：只要存在**任何**同名
-    /// 稿件，就拒绝声明未落地并要求走正常核对，避免把一次成功的投稿重投成重复
-    /// 稿件。
-    pub async fn declare_uncertain_upload_not_published(&self, job_id: &str) -> Result<String> {
+    fn ensure_upload_uncertain(&self, job_id: &str) -> Result<()> {
         let job = self
             .db
             .get_job(job_id)?
@@ -269,10 +262,25 @@ impl Pipeline {
                 job.status
             )
         }
-        let publication = self
-            .db
+        Ok(())
+    }
+
+    fn uncertain_publication(&self, job_id: &str) -> Result<PublicationMetadata> {
+        self.db
             .publication_metadata(job_id)?
-            .with_context(|| format!("不确定投稿任务 {job_id} 缺少投稿元数据"))?;
+            .with_context(|| format!("不确定投稿任务 {job_id} 缺少投稿元数据"))
+    }
+
+    /// 人工判定这次投稿从未落地，把 `upload_uncertain` 任务退回重投。
+    ///
+    /// `reconcile_uncertain_upload` 只能确认「投上去了」；投稿真的失败时它必然
+    /// 报证据不足，而 `upload_attempts` 里那行 `uncertain` 是 maintenance 的永久
+    /// blocker，会一直挡住部署。这条出口仍然先查创作中心：只要存在**任何**同名
+    /// 稿件，就拒绝声明未落地并要求走正常核对，避免把一次成功的投稿重投成重复
+    /// 稿件。
+    pub async fn declare_uncertain_upload_not_published(&self, job_id: &str) -> Result<String> {
+        self.ensure_upload_uncertain(job_id)?;
+        let publication = self.uncertain_publication(job_id)?;
         let archives = self.creator_archives().await?;
         let same_title = archives
             .iter()
@@ -297,16 +305,7 @@ impl Pipeline {
     /// 对 `upload_uncertain` 任务读取创作中心最近稿件，同时核对标题、投稿
     /// attempt 时间窗、稿件发布时间和 BVID 归属；证据不足时绝不自动确认或重投。
     pub async fn reconcile_uncertain_upload(&self, job_id: &str) -> Result<String> {
-        let job = self
-            .db
-            .get_job(job_id)?
-            .with_context(|| format!("任务不存在: {job_id}"))?;
-        if job.status != JobStatus::UploadUncertain {
-            bail!(
-                "任务 {job_id} 当前状态不是 upload_uncertain: {}",
-                job.status
-            )
-        }
+        self.ensure_upload_uncertain(job_id)?;
         let prepared = self
             .db
             .prepared_upload(job_id)?
@@ -318,10 +317,7 @@ impl Pipeline {
                 ..
             } => (mode, completion_status),
         };
-        let publication = self
-            .db
-            .publication_metadata(job_id)?
-            .with_context(|| format!("不确定投稿任务 {job_id} 缺少投稿元数据"))?;
+        let publication = self.uncertain_publication(job_id)?;
         let archives = self.creator_archives().await?;
         let mut occupied_bvids = HashSet::new();
         for archive in archives
@@ -570,17 +566,16 @@ impl Pipeline {
                         Some(BiliupSubmissionResponse::AcceptedWithoutBvid) | None => {}
                     }
                 }
-                let elapsed = stage.elapsed_ms();
                 if error.to_string().contains("启动子进程失败") {
                     let rejected = BiliupRejectedError {
                         detail: format!("biliup 未启动，未产生投稿: {error:#}"),
                     };
-                    return Err(stage.fail(rejected.into(), elapsed, 0));
+                    return Err(stage.fail_now(rejected.into(), 0));
                 }
                 let uncertain = UploadUncertainError {
                     detail: format!("biliup 执行中断，无法确认平台是否已接受投稿: {error:#}"),
                 };
-                Err(stage.fail(uncertain.into(), elapsed, 0))
+                Err(stage.fail_now(uncertain.into(), 0))
             }
         }
     }

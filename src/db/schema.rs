@@ -173,7 +173,7 @@ impl Database {
         self.conn()
             .execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(8,CURRENT_TIMESTAMP)",[])?;
         // v9: 重试退避改为按尝试次数指数增长，需要显式的下次可领取时间。
-        // 旧行为 NULL，按迁移前的固定 10 分钟处理（见 next_queued_job）。
+        // 旧行为 NULL，按迁移前的固定 10 分钟处理（见 retry_due_clause）。
         if !self.has_column("jobs", "retry_at")? {
             self.conn()
                 .execute("ALTER TABLE jobs ADD COLUMN retry_at TEXT", [])?;

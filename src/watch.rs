@@ -100,8 +100,7 @@ fn critical_task_result(
 
 /// 候选闸门独立运行，逐条拉元数据不会再阻塞 RSS/Data API 等轻量发现源。
 async fn gate_loop(monitor: Monitor) {
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut tick = skip_interval(Duration::from_secs(1));
     loop {
         tick.tick().await;
         match monitor.gate_pending_candidates(GATE_BATCH).await {
@@ -120,10 +119,8 @@ async fn gate_loop(monitor: Monitor) {
 
 /// 每秒推进准备/上传队列，并在 Ctrl-C 时收尾。
 async fn schedule_loop(config_path: &Path, config: &Config, db: &Database) -> Result<()> {
-    let mut heartbeat = tokio::time::interval(Duration::from_secs(30));
-    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut scheduler_tick = tokio::time::interval(Duration::from_secs(1));
-    scheduler_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut heartbeat = skip_interval(Duration::from_secs(30));
+    let mut scheduler_tick = skip_interval(Duration::from_secs(1));
     let mut prepare_worker: Option<tokio::task::JoinHandle<()>> = None;
     let mut upload_worker: Option<tokio::task::JoinHandle<()>> = None;
     let mut subtitle_worker: Option<tokio::task::JoinHandle<()>> = None;
@@ -197,8 +194,7 @@ async fn schedule_loop(config_path: &Path, config: &Config, db: &Database) -> Re
 /// yt-dlp 回退。每秒检查持久化到期时间，真正的网络请求仍由频道的
 /// `next_poll_at` 按 `monitor.poll_seconds` 限速，避免请求耗时导致错过整轮节拍。
 async fn priority_discovery_loop(monitor: Monitor) {
-    let mut poll = tokio::time::interval(Duration::from_secs(1));
-    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut poll = skip_interval(Duration::from_secs(1));
     loop {
         poll.tick().await;
         match monitor.poll_priority_rss().await {
@@ -219,10 +215,8 @@ async fn discovery_loop(monitor: Monitor, poll_seconds: u64, reconcile_hours: u6
     let data_api_enabled = monitor.has_data_api();
     // 每秒只做一次轻量到期查询；实际请求间隔由 channels.next_data_api_poll_at
     // 持久化控制，热窗 60 秒不会因为进程重启而变成无界满速。
-    let mut data_api_tick = tokio::time::interval(Duration::from_secs(1));
-    data_api_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut poll = tokio::time::interval(Duration::from_secs(poll_seconds.max(1)));
-    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut data_api_tick = skip_interval(Duration::from_secs(1));
+    let mut poll = skip_interval(Duration::from_secs(poll_seconds.max(1)));
     let reconcile_period = Duration::from_secs(reconcile_hours * 3600);
     let mut reconcile = tokio::time::interval_at(
         tokio::time::Instant::now() + reconcile_period,
@@ -271,13 +265,10 @@ async fn discovery_loop(monitor: Monitor, poll_seconds: u64, reconcile_hours: u6
 /// 维护循环本身是关键任务；单次备份、清理和认证检查显式归为非关键操作，失败只
 /// 记录并等待下一轮，不能让一次运维故障退出整个循环。
 async fn maintenance_loop(config: Config, db: Database) {
-    let mut backup_tick = tokio::time::interval(Duration::from_secs(6 * 3600));
-    backup_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut recovery_tick = tokio::time::interval(Duration::from_secs(300));
-    recovery_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut backup_tick = skip_interval(Duration::from_secs(6 * 3600));
+    let mut recovery_tick = skip_interval(Duration::from_secs(300));
     recovery_tick.tick().await;
-    let mut auth_tick = tokio::time::interval(Duration::from_secs(24 * 3600));
-    auth_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut auth_tick = skip_interval(Duration::from_secs(24 * 3600));
     loop {
         tokio::select! {
             _ = backup_tick.tick() => run_backup_and_prune(&config, &db).await,
@@ -295,6 +286,12 @@ async fn maintenance_loop(config: Config, db: Database) {
             }
         }
     }
+}
+
+fn skip_interval(period: Duration) -> tokio::time::Interval {
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval
 }
 
 /// 每个任务开始前读取最新配置；读取失败时沿用启动配置。

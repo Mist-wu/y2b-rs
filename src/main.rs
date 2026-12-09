@@ -231,23 +231,28 @@ enum WebSubCmd {
 }
 
 fn run_maintenance_command(command: &MaintenanceCmd) -> Result<()> {
+    let (MaintenanceCmd::RecordIncident { database, .. }
+    | MaintenanceCmd::Acquire { database, .. }
+    | MaintenanceCmd::Renew { database, .. }
+    | MaintenanceCmd::Release { database, .. }
+    | MaintenanceCmd::Status { database, .. }) = command;
+    let db = Database::open_existing(database)?;
     match command {
         MaintenanceCmd::RecordIncident {
-            database,
             start,
             end,
             keep_video,
+            ..
         } => {
-            Database::open_existing(database)?.record_incident(*start, *end, keep_video)?;
+            db.record_incident(*start, *end, keep_video)?;
             println!("已登记投稿过滤窗口 [{start}, {end})");
         }
         MaintenanceCmd::Acquire {
-            database,
             owner,
             reason,
             lease_seconds,
+            ..
         } => {
-            let db = Database::open_existing(database)?;
             if !db.acquire_maintenance_hold(owner, reason, *lease_seconds)? {
                 let holder = db
                     .maintenance_hold()?
@@ -258,31 +263,24 @@ fn run_maintenance_command(command: &MaintenanceCmd) -> Result<()> {
             println!("维护锁已获取: owner={owner} lease_seconds={lease_seconds}");
         }
         MaintenanceCmd::Renew {
-            database,
             owner,
             lease_seconds,
+            ..
         } => {
-            let db = Database::open_existing(database)?;
             anyhow::ensure!(
                 db.renew_maintenance_hold(owner, *lease_seconds)?,
                 "维护锁续租失败：owner 不匹配或租约已经到期"
             );
             println!("维护锁已续租: owner={owner} lease_seconds={lease_seconds}");
         }
-        MaintenanceCmd::Release { database, owner } => {
-            let db = Database::open_existing(database)?;
+        MaintenanceCmd::Release { owner, .. } => {
             anyhow::ensure!(
                 db.release_maintenance_hold(owner)?,
                 "维护锁释放失败：owner 不匹配"
             );
             println!("维护锁已释放: owner={owner}");
         }
-        MaintenanceCmd::Status {
-            database,
-            owner,
-            json,
-        } => {
-            let db = Database::open_existing(database)?;
+        MaintenanceCmd::Status { owner, json, .. } => {
             let status = db.maintenance_status(owner.as_deref())?;
             if *json {
                 println!("{}", serde_json::to_string(&status)?);
@@ -409,10 +407,11 @@ async fn main() -> Result<()> {
     config.ensure_dirs()?;
     let db = Database::open(&config.runtime.database)?;
     match cli.command {
-        Cmd::Init => unreachable!(),
-        Cmd::ConfigCheck | Cmd::SchemaVersion | Cmd::Migrate { .. } | Cmd::Maintenance(_) => {
-            unreachable!()
-        }
+        Cmd::Init
+        | Cmd::ConfigCheck
+        | Cmd::SchemaVersion
+        | Cmd::Migrate { .. }
+        | Cmd::Maintenance(_) => unreachable!(),
         Cmd::Check { write_baseline } => {
             let checks = check::run(&config, &db).await;
             finish_check(&config, &checks, write_baseline).await?;
@@ -436,16 +435,10 @@ async fn main() -> Result<()> {
         }
         Cmd::AuthCheck => {
             check_auth(&config, &db).await?;
-            println!(
-                "YouTube: {}",
-                db.get_setting("auth.youtube")?
-                    .unwrap_or_else(|| "未检查".into())
-            );
-            println!(
-                "Bilibili: {}",
-                db.get_setting("auth.bilibili")?
-                    .unwrap_or_else(|| "未检查".into())
-            );
+            for (label, key) in [("YouTube", "auth.youtube"), ("Bilibili", "auth.bilibili")] {
+                let status = db.get_setting(key)?.unwrap_or_else(|| "未检查".into());
+                println!("{label}: {status}");
+            }
         }
         Cmd::Channels(c) => match c {
             ChannelCmd::Add {
@@ -604,18 +597,15 @@ async fn main() -> Result<()> {
                 println!("{message}");
             }
         },
-        Cmd::Subtitle(c) => match c {
-            SubtitleCmd::Add { bvid } => {
-                let message = Pipeline::new(config, db)
-                    .backfill_cc_subtitle(&bvid)
-                    .await?;
-                println!("{message}");
+        Cmd::Subtitle(c) => {
+            let pipeline = Pipeline::new(config, db);
+            match c {
+                SubtitleCmd::Add { bvid } => {
+                    println!("{}", pipeline.backfill_cc_subtitle(&bvid).await?);
+                }
+                SubtitleCmd::All => run_subtitle_all(&pipeline).await?,
             }
-            SubtitleCmd::All => {
-                let pipeline = Pipeline::new(config, db);
-                run_subtitle_all(&pipeline).await?;
-            }
-        },
+        }
         Cmd::Model(_) => unreachable!("模型命令在创建目录和打开数据库前返回"),
         Cmd::Login(c) => match c {
             LoginCmd::Youtube { cookies_file } => {
@@ -647,6 +637,9 @@ async fn main() -> Result<()> {
                     "id\tyoutube_channel_id\tname\tstatus\tlease_expires_at\tlast_received_at"
                 );
                 let now = chrono::Utc::now();
+                let stamp = |value: Option<chrono::DateTime<Utc>>| {
+                    value.map_or_else(|| "-".to_owned(), |value| value.to_rfc3339())
+                };
                 for channel in db.list_websub_channels()? {
                     let status = if !channel.enabled {
                         "channel_disabled"
@@ -664,14 +657,8 @@ async fn main() -> Result<()> {
                         channel.youtube_channel_id,
                         channel.name,
                         status,
-                        channel
-                            .lease_expires_at
-                            .map(|value| value.to_rfc3339())
-                            .unwrap_or_else(|| "-".into()),
-                        channel
-                            .last_received_at
-                            .map(|value| value.to_rfc3339())
-                            .unwrap_or_else(|| "-".into())
+                        stamp(channel.lease_expires_at),
+                        stamp(channel.last_received_at)
                     );
                 }
             }
@@ -787,16 +774,13 @@ fn record_auth_results(db: &Database, youtube: Result<()>, bilibili: Result<()>)
     db.observe_probe("youtube", youtube.is_ok(), now)?;
     db.observe_probe("bilibili", bilibili.is_ok(), now)?;
     let checked_at = now.to_rfc3339();
-    let youtube_status = match &youtube {
+    let status = |result: &Result<()>| match result {
         Ok(()) => format!("ok {checked_at}"),
         Err(error) => format!("failed: {error:#}"),
     };
-    let bilibili_status = match &bilibili {
-        Ok(()) => format!("ok {checked_at}"),
-        Err(error) => format!("failed: {error:#}"),
-    };
-    let youtube_write = db.set_setting("auth.youtube", &youtube_status);
-    let bilibili_write = db.set_setting("auth.bilibili", &bilibili_status);
+    // 两项都先写入再返回错误，一项写入失败不能吞掉另一项的结果。
+    let youtube_write = db.set_setting("auth.youtube", &status(&youtube));
+    let bilibili_write = db.set_setting("auth.bilibili", &status(&bilibili));
     youtube_write?;
     bilibili_write?;
 
@@ -818,28 +802,22 @@ fn record_auth_results(db: &Database, youtube: Result<()>, bilibili: Result<()>)
 /// 由调用方决定怎么汇报：CLI 打到 stdout，watch 走 tracing。
 fn backup(config: &Config, db: &Database) -> Result<PathBuf> {
     let now = chrono::Utc::now();
-    let hourly = config.runtime.backup_dir.join("hourly");
-    let daily = config.runtime.backup_dir.join("daily");
-    let weekly = config.runtime.backup_dir.join("weekly");
-    let dest = hourly.join(format!("state-{}.db", now.format("%Y%m%d-%H%M%S")));
-    db.backup(&dest)?;
-    prune(&hourly, 4)?;
-    let day = daily.join(format!("state-{}.db", now.format("%Y%m%d")));
-    if !day.exists() {
-        db.backup(&day)?;
-    }
-    prune(&daily, config.storage.daily_backups)?;
-    let week = weekly.join(format!(
-        "state-{}-W{}.db",
-        now.format("%Y"),
-        now.format("%V")
-    ));
-    if !week.exists() {
-        db.backup(&week)?;
-    }
-    prune(&weekly, config.storage.weekly_backups)?;
+    // 小时级每次都写；日/周级同一周期内只保留第一份。
+    let tier = |name: &str, stamp: &str, keep: usize, once_per_period: bool| -> Result<PathBuf> {
+        let dir = config.runtime.backup_dir.join(name);
+        let dest = dir.join(format!("state-{}.db", now.format(stamp)));
+        if !(once_per_period && dest.exists()) {
+            db.backup(&dest)?;
+        }
+        prune(&dir, keep)?;
+        Ok(dest)
+    };
+    let dest = tier("hourly", "%Y%m%d-%H%M%S", 4, false)?;
+    tier("daily", "%Y%m%d", config.storage.daily_backups, true)?;
+    tier("weekly", "%G-W%V", config.storage.weekly_backups, true)?;
     Ok(dest)
 }
+
 fn is_database_backup_name(name: &std::ffi::OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;

@@ -44,23 +44,18 @@ impl Database {
 
     /// 已投稿且待补 CC 字幕的任务：完成或已直传待补字幕，且有 BVID。
     pub fn jobs_awaiting_subtitle(&self) -> Result<Vec<Job>> {
-        let c = self.conn();
-        let mut q = c.prepare(&format!(
+        let sql = format!(
             "SELECT {JOB_COLUMNS} FROM jobs WHERE bvid IS NOT NULL AND bvid<>'' \
              AND status IN ('completed','uploaded_original_pending_subtitle') \
              AND (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at<=?) \
              ORDER BY discovered_at"
-        ))?;
-        Ok(q.query_map([format_timestamp(Utc::now())], job_from_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?)
+        );
+        let c = self.conn();
+        query_rows(&c, &sql, [format_timestamp(Utc::now())], job_from_row)
     }
     pub fn list_jobs(&self, limit: usize) -> Result<Vec<Job>> {
-        let c = self.conn();
-        let mut q = c.prepare(&format!(
-            "SELECT {JOB_COLUMNS} FROM jobs ORDER BY discovered_at DESC LIMIT ?"
-        ))?;
-        Ok(q.query_map([limit as i64], job_from_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?)
+        let sql = format!("SELECT {JOB_COLUMNS} FROM jobs ORDER BY discovered_at DESC LIMIT ?");
+        query_rows(&self.conn(), &sql, [limit as i64], job_from_row)
     }
 
     pub(super) fn claim_deadline(now: DateTime<Utc>) -> String {
@@ -69,62 +64,42 @@ impl Database {
 
     /// 原子领取下一条准备任务，并直接切换到 `inspecting`。
     pub fn claim_next_prepare_job(&self) -> Result<Option<Job>> {
-        self.claim_next_prepare_job_at(Utc::now())
-    }
-
-    pub(crate) fn claim_next_prepare_job_at(&self, now: DateTime<Utc>) -> Result<Option<Job>> {
-        let now_text = format_timestamp(now);
-        let legacy_before =
-            format_timestamp(now - chrono::Duration::minutes(Self::LEGACY_RETRY_MINUTES));
-        let sql = format!(
-            "UPDATE jobs SET status='inspecting',claim_kind='{PREPARE_CLAIM_KIND}',claim_owner=?1,claim_expires_at=?2,error=NULL,updated_at=?3 \
-             WHERE id=(SELECT jobs.id FROM jobs \
-               LEFT JOIN channels ON channels.id=jobs.channel_id \
-               WHERE (status='queued' OR (status='retry_wait' AND ((retry_at IS NULL AND updated_at<=?4) OR retry_at<=?5))) \
-                 AND (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at<=?5) \
-                 AND NOT EXISTS(SELECT 1 FROM upload_incidents WHERE source IN ('download','cover') AND end_ms IS NULL) \
-                 AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE singleton=1 AND expires_at>?5) \
-               ORDER BY CASE channels.priority WHEN 'priority' THEN 1 ELSE 0 END DESC,discovered_at LIMIT 1) \
-             RETURNING {JOB_COLUMNS}"
-        );
-        self.job_opt(
-            &sql,
-            params![
-                self.claim_owner.as_ref(),
-                Self::claim_deadline(now),
-                &now_text,
-                legacy_before,
-                &now_text
-            ],
-        )
+        self.claim_prepare(None)
     }
 
     /// 原子领取指定准备任务，供 `y2b run` 使用。
     pub fn claim_prepare_job(&self, id: &str) -> Result<Option<Job>> {
+        self.claim_prepare(Some(id))
+    }
+
+    /// 两个准备领取入口共用同一份可领取条件；`id` 为 None 时按优先级取队首。
+    /// 占位符：?1 领取者，?2 租约到期，?3 当前时间，?4 旧行固定退避起点，?5 指定任务。
+    fn claim_prepare(&self, id: Option<&str>) -> Result<Option<Job>> {
+        const ELIGIBLE: &str = "(status='queued' OR (status='retry_wait' AND ((retry_at IS NULL AND updated_at<=?4) OR retry_at<=?3))) \
+             AND (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at<=?3) \
+             AND NOT EXISTS(SELECT 1 FROM upload_incidents WHERE source IN ('download','cover') AND end_ms IS NULL) \
+             AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE singleton=1 AND expires_at>?3)";
         let now = Utc::now();
         let now_text = format_timestamp(now);
         let legacy_before =
             format_timestamp(now - chrono::Duration::minutes(Self::LEGACY_RETRY_MINUTES));
+        let target = match id {
+            Some(_) => format!("id=?5 AND {ELIGIBLE}"),
+            None => format!(
+                "id=(SELECT jobs.id FROM jobs LEFT JOIN channels ON channels.id=jobs.channel_id \
+                 WHERE {ELIGIBLE} \
+                 ORDER BY CASE channels.priority WHEN 'priority' THEN 1 ELSE 0 END DESC,discovered_at LIMIT 1)"
+            ),
+        };
         let sql = format!(
             "UPDATE jobs SET status='inspecting',claim_kind='{PREPARE_CLAIM_KIND}',claim_owner=?1,claim_expires_at=?2,error=NULL,updated_at=?3 \
-             WHERE id=?4 \
-               AND (status='queued' OR (status='retry_wait' AND ((retry_at IS NULL AND updated_at<=?5) OR retry_at<=?6))) \
-               AND (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at<=?6) \
-               AND NOT EXISTS(SELECT 1 FROM upload_incidents WHERE source IN ('download','cover') AND end_ms IS NULL) \
-                 AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE singleton=1 AND expires_at>?6) \
-             RETURNING {JOB_COLUMNS}"
+             WHERE {target} RETURNING {JOB_COLUMNS}"
         );
-        self.job_opt(
-            &sql,
-            params![
-                self.claim_owner.as_ref(),
-                Self::claim_deadline(now),
-                &now_text,
-                id,
-                legacy_before,
-                &now_text
-            ],
-        )
+        let (owner, deadline) = (self.claim_owner.as_ref(), Self::claim_deadline(now));
+        match id {
+            Some(id) => self.job_opt(&sql, params![owner, deadline, now_text, legacy_before, id]),
+            None => self.job_opt(&sql, params![owner, deadline, now_text, legacy_before]),
+        }
     }
 
     pub fn renew_job_claim(&self, id: &str, kind: &str) -> Result<bool> {
@@ -174,36 +149,26 @@ impl Database {
         if matches!(status, JobStatus::RetryWait | JobStatus::UploadRetryWait) {
             anyhow::bail!("重试等待状态必须用 defer_claimed_job_retry 设置退避时间: {status}")
         }
-        let changed = if release {
-            self.conn().execute(
-                "UPDATE jobs SET status=?,error=?,claim_kind=NULL,claim_owner=NULL,claim_expires_at=NULL,updated_at=? \
-                 WHERE id=? AND claim_kind=? AND claim_owner=?",
-                params![
-                    status.to_string(),
-                    error,
-                    format_timestamp(Utc::now()),
-                    id,
-                    kind,
-                    self.claim_owner.as_ref()
-                ],
-            )?
+        let clear_claim = if release {
+            "claim_kind=NULL,claim_owner=NULL,claim_expires_at=NULL,"
         } else {
-            self.conn().execute(
-                "UPDATE jobs SET status=?,error=?,updated_at=? \
-                 WHERE id=? AND claim_kind=? AND claim_owner=?",
-                params![
-                    status.to_string(),
-                    error,
-                    format_timestamp(Utc::now()),
-                    id,
-                    kind,
-                    self.claim_owner.as_ref()
-                ],
-            )?
+            ""
         };
-        if changed != 1 {
-            anyhow::bail!("任务 {id} 的 {kind} 领取权已丢失")
-        }
+        let changed = self.conn().execute(
+            &format!(
+                "UPDATE jobs SET status=?,error=?,{clear_claim}updated_at=? \
+                 WHERE id=? AND claim_kind=? AND claim_owner=?"
+            ),
+            params![
+                status.to_string(),
+                error,
+                format_timestamp(Utc::now()),
+                id,
+                kind,
+                self.claim_owner.as_ref()
+            ],
+        )?;
+        anyhow::ensure!(changed == 1, "任务 {id} 的 {kind} 领取权已丢失");
         Ok(())
     }
 
@@ -249,21 +214,8 @@ impl Database {
                 self.claim_owner.as_ref()
             ],
         )?;
-        if changed != 1 {
-            anyhow::bail!("任务 {id} 的 {kind} 领取权已丢失")
-        }
+        anyhow::ensure!(changed == 1, "任务 {id} 的 {kind} 领取权已丢失");
         Ok(())
-    }
-
-    pub fn next_queued_job(&self) -> Result<Option<Job>> {
-        let (legacy_before, now) = Self::retry_due_params();
-        let due = Self::retry_due_clause("updated_at");
-        self.job_opt(
-            &format!(
-                "SELECT {JOB_COLUMNS} FROM jobs LEFT JOIN channels ON channels.id=jobs.channel_id WHERE (status='queued' OR (status='retry_wait' AND ({due}))) AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE singleton=1 AND expires_at>?) ORDER BY CASE channels.priority WHEN 'priority' THEN 1 ELSE 0 END DESC,discovered_at LIMIT 1"
-            ),
-            params![legacy_before, &now, &now],
-        )
     }
 
     pub fn next_ready_to_upload_job(&self) -> Result<Option<Job>> {
@@ -306,12 +258,8 @@ impl Database {
     }
 
     pub fn recover_incomplete_jobs(&self) -> Result<usize> {
-        self.recover_incomplete_jobs_at(Utc::now())
-    }
-
-    pub(crate) fn recover_incomplete_jobs_at(&self, now: DateTime<Utc>) -> Result<usize> {
         let c = self.conn();
-        let now = format_timestamp(now);
+        let now = format_timestamp(Utc::now());
         // 状态串里保留 downloading/segmenting/translating/rendering：这些变体已从
         // JobStatus 移除（从未被构造），但旧数据库里可能还留着这样的行，恢复时要一并捞回。
         let mut recovered = c.execute(
@@ -407,14 +355,7 @@ impl Database {
             tx.commit()?;
             return Ok(None);
         }
-        let deadline: Option<String> = tx
-            .query_row(
-                "SELECT value FROM settings WHERE key=?",
-                [NEXT_BILIBILI_SUBMIT_AT],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(deadline) = deadline {
+        if let Some(deadline) = setting_value(&tx, NEXT_BILIBILI_SUBMIT_AT)? {
             let deadline = DateTime::parse_from_rfc3339(&deadline)
                 .with_context(|| format!("设置 {NEXT_BILIBILI_SUBMIT_AT} 的时间无效: {deadline}"))?
                 .with_timezone(&Utc);
@@ -462,19 +403,7 @@ impl Database {
         mode: TransferMode,
         timing: UploadCompletionTiming,
     ) -> Result<bool> {
-        if !matches!(
-            completion_status,
-            JobStatus::Completed | JobStatus::UploadedOriginalPendingSubtitle
-        ) {
-            anyhow::bail!("投稿完成状态无效: {completion_status}")
-        }
-        let queue_subtitle = completion_status == JobStatus::UploadedOriginalPendingSubtitle
-            || (completion_status == JobStatus::Completed && mode == TransferMode::Translated);
-        let final_status = if queue_subtitle {
-            JobStatus::UploadedOriginalPendingSubtitle
-        } else {
-            completion_status
-        };
+        let (queue_subtitle, final_status) = upload_completion(completion_status, mode)?;
         let now = Utc::now();
         let now_text = format_timestamp(now);
         let subtitle_retry_at = queue_subtitle.then(|| {
@@ -500,19 +429,13 @@ impl Database {
                 self.claim_owner.as_ref()
             ],
         )?;
-        if attempt_changed != 1 || job_changed != 1 {
-            anyhow::bail!("任务 {id} 的投稿 attempt {attempt_id} 已失效")
-        }
+        anyhow::ensure!(
+            attempt_changed == 1 && job_changed == 1,
+            "任务 {id} 的投稿 attempt {attempt_id} 已失效"
+        );
         if let Some(next_submit_at) = timing.next_submit_at {
-            tx.execute(
-                "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) \
-                 ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-                params![
-                    NEXT_BILIBILI_SUBMIT_AT,
-                    format_timestamp(next_submit_at),
-                    &now_text
-                ],
-            )?;
+            let value = format_timestamp(next_submit_at);
+            upsert_setting(&tx, NEXT_BILIBILI_SUBMIT_AT, &value, &now_text)?;
         }
         tx.commit()?;
         Ok(queue_subtitle)
@@ -533,9 +456,10 @@ impl Database {
              WHERE id=? AND status='uploading' AND claim_kind=? AND claim_owner=?",
             params![&now, id, UPLOAD_CLAIM_KIND, self.claim_owner.as_ref()],
         )?;
-        if attempt_changed != 1 || job_changed != 1 {
-            anyhow::bail!("任务 {id} 的投稿 attempt {attempt_id} 已失效")
-        }
+        anyhow::ensure!(
+            attempt_changed == 1 && job_changed == 1,
+            "任务 {id} 的投稿 attempt {attempt_id} 已失效"
+        );
         tx.commit()?;
         Ok(())
     }
@@ -566,14 +490,14 @@ impl Database {
                 self.claim_owner.as_ref()
             ],
         )?;
-        if attempt_changed != 1 || job_changed != 1 {
-            anyhow::bail!("任务 {id} 的投稿 attempt {attempt_id} 已失效")
-        }
+        anyhow::ensure!(
+            attempt_changed == 1 && job_changed == 1,
+            "任务 {id} 的投稿 attempt {attempt_id} 已失效"
+        );
         tx.commit()?;
         Ok(())
     }
 
-    /// 创作中心已核对到唯一稿件后，连同投稿冷却安全确认不确定态任务。
     /// 人工核对确认这次投稿从未落地：结算 attempt，并把任务退回可重投状态。
     ///
     /// 与 `confirm_uncertain_upload` 相对。`upload_attempts` 里 `uncertain` 的
@@ -602,15 +526,17 @@ impl Database {
              WHERE id=? AND status='upload_uncertain'",
             params![&now_text, id],
         )?;
-        if attempt_changed != 1 || changed != 1 {
-            anyhow::bail!("任务 {id} 不在有效的投稿结果不确定状态")
-        }
+        anyhow::ensure!(
+            attempt_changed == 1 && changed == 1,
+            "任务 {id} 不在有效的投稿结果不确定状态"
+        );
         let status: String =
             tx.query_row("SELECT status FROM jobs WHERE id=?", [id], |row| row.get(0))?;
         tx.commit()?;
         status.parse()
     }
 
+    /// 创作中心已核对到唯一稿件后，连同投稿冷却安全确认不确定态任务。
     pub fn confirm_uncertain_upload(
         &self,
         id: &str,
@@ -619,19 +545,7 @@ impl Database {
         mode: TransferMode,
         timing: UploadCompletionTiming,
     ) -> Result<bool> {
-        if !matches!(
-            completion_status,
-            JobStatus::Completed | JobStatus::UploadedOriginalPendingSubtitle
-        ) {
-            anyhow::bail!("投稿完成状态无效: {completion_status}")
-        }
-        let queue_subtitle = completion_status == JobStatus::UploadedOriginalPendingSubtitle
-            || (completion_status == JobStatus::Completed && mode == TransferMode::Translated);
-        let final_status = if queue_subtitle {
-            JobStatus::UploadedOriginalPendingSubtitle
-        } else {
-            completion_status
-        };
+        let (queue_subtitle, final_status) = upload_completion(completion_status, mode)?;
         let now = Utc::now();
         let now_text = format_timestamp(now);
         let subtitle_retry_at = queue_subtitle.then(|| {
@@ -658,19 +572,13 @@ impl Database {
                 id
             ],
         )?;
-        if attempt_changed != 1 || changed != 1 {
-            anyhow::bail!("任务 {id} 不在有效的投稿结果不确定状态")
-        }
+        anyhow::ensure!(
+            attempt_changed == 1 && changed == 1,
+            "任务 {id} 不在有效的投稿结果不确定状态"
+        );
         if let Some(next_submit_at) = timing.next_submit_at {
-            tx.execute(
-                "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) \
-                 ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-                params![
-                    NEXT_BILIBILI_SUBMIT_AT,
-                    format_timestamp(next_submit_at),
-                    &now_text
-                ],
-            )?;
+            let value = format_timestamp(next_submit_at);
+            upsert_setting(&tx, NEXT_BILIBILI_SUBMIT_AT, &value, &now_text)?;
         }
         tx.commit()?;
         Ok(queue_subtitle)
@@ -716,18 +624,7 @@ impl Database {
         Ok(())
     }
     pub fn source_metadata(&self, id: &str) -> Result<Option<crate::model::VideoMetadata>> {
-        let value = self
-            .conn()
-            .query_row(
-                "SELECT source_metadata_json FROM jobs WHERE id=?",
-                [id],
-                |row| row.get::<_, Option<String>>(0),
-            )
-            .optional()?
-            .flatten();
-        value
-            .map(|json| serde_json::from_str(&json).map_err(Into::into))
-            .transpose()
+        self.job_json("SELECT source_metadata_json FROM jobs WHERE id=?", id)
     }
 
     pub fn queue_claimed_prepared_upload(&self, id: &str, upload: &PreparedUpload) -> Result<()> {
@@ -742,25 +639,45 @@ impl Database {
                 self.claim_owner.as_ref()
             ],
         )?;
-        if changed != 1 {
-            anyhow::bail!("任务 {id} 的准备领取权已丢失")
-        }
+        anyhow::ensure!(changed == 1, "任务 {id} 的准备领取权已丢失");
         Ok(())
     }
     pub fn prepared_upload(&self, id: &str) -> Result<Option<PreparedUpload>> {
+        self.job_json("SELECT prepared_upload_json FROM jobs WHERE id=?", id)
+    }
+
+    /// 读取任务上可为空的 JSON 列；任务不存在或列为 NULL 都返回 None。
+    fn job_json<T: serde::de::DeserializeOwned>(&self, sql: &str, id: &str) -> Result<Option<T>> {
         let value = self
             .conn()
-            .query_row(
-                "SELECT prepared_upload_json FROM jobs WHERE id=?",
-                [id],
-                |row| row.get::<_, Option<String>>(0),
-            )
+            .query_row(sql, [id], |row| row.get::<_, Option<String>>(0))
             .optional()?
             .flatten();
         value
             .map(|json| serde_json::from_str(&json).map_err(Into::into))
             .transpose()
     }
+}
+
+/// 校验投稿完成状态，返回（是否进入补字幕队列, 任务最终状态）。
+fn upload_completion(
+    completion_status: JobStatus,
+    mode: TransferMode,
+) -> Result<(bool, JobStatus)> {
+    if !matches!(
+        completion_status,
+        JobStatus::Completed | JobStatus::UploadedOriginalPendingSubtitle
+    ) {
+        anyhow::bail!("投稿完成状态无效: {completion_status}")
+    }
+    let queue_subtitle = completion_status == JobStatus::UploadedOriginalPendingSubtitle
+        || (completion_status == JobStatus::Completed && mode == TransferMode::Translated);
+    let final_status = if queue_subtitle {
+        JobStatus::UploadedOriginalPendingSubtitle
+    } else {
+        completion_status
+    };
+    Ok((queue_subtitle, final_status))
 }
 
 /// 核对只结算调用时能唯一识别的那条 `uncertain` attempt。

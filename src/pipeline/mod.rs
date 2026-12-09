@@ -13,7 +13,6 @@ use crate::monitor::{
 };
 use crate::process::run_monitored;
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
 use std::future::Future;
@@ -37,6 +36,9 @@ mod upload;
 
 pub(crate) use ai::read_api_key;
 pub use cc::{CC_INITIAL_DELAY_SECONDS, CC_MAX_ATTEMPTS};
+use subtitle_flow::{
+    expected_translation_provenance, translation_cache_paths, write_translation_provenance,
+};
 pub use upload::NEXT_BILIBILI_SUBMIT_AT;
 
 /// YouTube 的整数秒元数据与容器时长会有轻微舍入差异；超过这个范围通常意味着
@@ -244,12 +246,12 @@ fn media_from_probe(output: &str) -> Result<MediaProbe> {
         bail!("ffprobe 未发现视频流")
     }
     let dimensions = video_streams.iter().find_map(|stream| {
-        let width = stream["width"]
-            .as_u64()
-            .or_else(|| stream["width"].as_str()?.parse().ok())?;
-        let height = stream["height"]
-            .as_u64()
-            .or_else(|| stream["height"].as_str()?.parse().ok())?;
+        let dimension = |key: &str| {
+            stream[key]
+                .as_u64()
+                .or_else(|| stream[key].as_str()?.parse().ok())
+        };
+        let (width, height) = (dimension("width")?, dimension("height")?);
         (width > 0 && height > 0).then_some((width, height))
     });
     let (width, height) = dimensions.context("ffprobe 视频流缺少有效 width/height")?;
@@ -299,144 +301,6 @@ fn validate_video_duration(actual: f64, expected: Option<f64>) -> Result<()> {
         )
     }
     Ok(())
-}
-
-async fn try_join_branches<A, B, FA, FB>(left: FA, right: FB) -> Result<(A, B)>
-where
-    FA: Future<Output = Result<A>>,
-    FB: Future<Output = Result<B>>,
-{
-    tokio::try_join!(left, right)
-}
-
-fn requires_translated_pipeline(mode: TransferMode) -> bool {
-    mode == TransferMode::Translated
-}
-
-const TRANSLATION_CACHE_PROVENANCE_SCHEMA: u32 = 1;
-
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct TranslationCacheProvenance {
-    schema: u32,
-    video_id: String,
-    source_lang: String,
-    target_lang: String,
-    provider: String,
-    model: String,
-    thinking: String,
-    policy_path: String,
-    policy_sha256: Option<String>,
-}
-
-fn translation_cache_paths(work: &Path, video_id: &str, lang: &str) -> (PathBuf, PathBuf, PathBuf) {
-    let segmented = work.join(format!("{video_id}.{lang}.segmented.json"));
-    let translated = work.join(format!("{video_id}.{lang}-zh-CN.translated.json"));
-    let provenance = work.join(format!(
-        "{video_id}.{lang}-zh-CN.translated.provenance.json"
-    ));
-    (segmented, translated, provenance)
-}
-
-fn expected_translation_provenance(config: &Config, video_id: &str) -> TranslationCacheProvenance {
-    use sha2::{Digest, Sha256};
-
-    let policy_sha256 = fs::read(&config.ai.policy)
-        .ok()
-        .map(|content| hex::encode(Sha256::digest(content)));
-    TranslationCacheProvenance {
-        schema: TRANSLATION_CACHE_PROVENANCE_SCHEMA,
-        video_id: video_id.to_string(),
-        source_lang: config.translation.source_lang.clone(),
-        target_lang: config.translation.target_lang.clone(),
-        provider: config.ai.provider.clone(),
-        model: config.ai.translation_model.clone(),
-        thinking: config.ai.thinking.clone(),
-        policy_path: config.ai.policy.to_string_lossy().into_owned(),
-        policy_sha256,
-    }
-}
-
-fn write_translation_provenance(
-    path: &Path,
-    provenance: &TranslationCacheProvenance,
-) -> Result<()> {
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("translation.provenance.json");
-    let temporary = path.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| {
-        fs::write(&temporary, serde_json::to_vec_pretty(provenance)?)?;
-        fs::rename(&temporary, path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
-}
-
-fn validate_translation_cache(config: &Config, video_id: &str, work: &Path) -> Result<()> {
-    let (segmented, translated, provenance_path) =
-        translation_cache_paths(work, video_id, &config.translation.source_lang);
-    let source =
-        subtitle_flow::load_segmented_cache(&segmented)?.context("翻译缓存缺少有效分句来源")?;
-    let provenance: TranslationCacheProvenance =
-        serde_json::from_slice(&fs::read(&provenance_path).with_context(|| {
-            format!(
-                "读取翻译缓存 provenance 失败: {}",
-                provenance_path.display()
-            )
-        })?)
-        .context("翻译缓存 provenance 不是有效 JSON")?;
-    let expected = expected_translation_provenance(config, video_id);
-    if provenance.source_lang != expected.source_lang
-        || provenance.target_lang != expected.target_lang
-    {
-        bail!(
-            "翻译缓存语言对 {}->{} 与当前 {}->{} 不匹配",
-            provenance.source_lang,
-            provenance.target_lang,
-            expected.source_lang,
-            expected.target_lang
-        )
-    }
-    if provenance != expected {
-        bail!("翻译缓存 provenance 与当前视频、模型或策略不匹配")
-    }
-    subtitle_flow::load_translation_checkpoint(&translated, &source)?
-        .context("翻译缓存文件不存在")?;
-    Ok(())
-}
-
-fn quarantine_cache(path: &Path) -> Result<Option<PathBuf>> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    }
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("cache");
-    let quarantined = path.with_file_name(format!("{name}.corrupt-{}", uuid::Uuid::new_v4()));
-    fs::rename(path, &quarantined)
-        .with_context(|| format!("隔离损坏缓存失败: {}", path.display()))?;
-    Ok(Some(quarantined))
-}
-
-fn quarantine_invalid_vtt_caches(work: &Path, video_id: &str, lang: &str) -> Result<Vec<PathBuf>> {
-    let mut quarantined = Vec::new();
-    while let Some(path) = subtitle_flow::pick_subtitle_file(work, video_id, lang)? {
-        if crate::subtitle::parse_vtt(&path).is_ok() {
-            break;
-        }
-        if let Some(path) = quarantine_cache(&path)? {
-            quarantined.push(path);
-        }
-    }
-    Ok(quarantined)
 }
 
 /// 首次失败在 10–15 分钟后重试，保留旧的 10 分钟下限。
@@ -535,6 +399,12 @@ impl StageGuard {
         }
         error
     }
+
+    /// 以阶段挂钟耗时失败收尾，供没有子进程耗时可用的失败路径使用。
+    fn fail_now(&mut self, error: anyhow::Error, peak_rss_kib: u64) -> anyhow::Error {
+        let elapsed = self.elapsed_ms();
+        self.fail(error, elapsed, peak_rss_kib)
+    }
 }
 
 impl Drop for StageGuard {
@@ -614,6 +484,18 @@ impl Pipeline {
             self.upload_prepared_job(prepared).await?;
         }
         Ok(())
+    }
+
+    /// 开启一个记录 AI provider/model/thinking 的阶段行。
+    fn ai_stage(&self, job_id: &str, stage: &str, model: &str) -> Result<StageGuard> {
+        StageGuard::start(
+            &self.db,
+            job_id,
+            stage,
+            Some(&self.config.ai.provider),
+            Some(model),
+            Some(&self.config.ai.thinking),
+        )
     }
 
     fn for_channel(&self, channel: Option<i64>) -> Result<Self> {
@@ -741,23 +623,19 @@ impl Pipeline {
             if rate_limited {
                 self.defer_bilibili_submissions(self.config.bilibili.rate_limit_cooldown_seconds)?;
             }
-            let status = if attempt >= self.config.monitor.max_attempts as i64 {
-                JobStatus::Paused
+            let detail = error.to_string();
+            if attempt >= self.config.monitor.max_attempts as i64 {
+                self.db
+                    .update_job_status(&job.id, JobStatus::Paused, Some(&detail))?;
             } else {
-                JobStatus::UploadRetryWait
-            };
-            if status == JobStatus::UploadRetryWait {
                 self.db.defer_job_retry(
                     &job.id,
-                    status,
-                    &error.to_string(),
+                    JobStatus::UploadRetryWait,
+                    &detail,
                     retry_delay_seconds(attempt),
                 )?;
-            } else {
-                self.db
-                    .update_job_status(&job.id, status, Some(&error.to_string()))?;
             }
-            self.db.event(Some(&job.id), "error", &error.to_string())?;
+            self.db.event(Some(&job.id), "error", &detail)?;
         }
         result
     }
@@ -830,7 +708,7 @@ impl Pipeline {
             None,
             false,
         )?;
-        if !requires_translated_pipeline(job.transfer_mode) {
+        if job.transfer_mode != TransferMode::Translated {
             return self.run_direct(job, &meta, &work).await;
         }
 
@@ -862,17 +740,16 @@ impl Pipeline {
             )?;
             self.db
                 .set_job_paths(&job.id, Some(&video.to_string_lossy()))?;
-            let cover = self.download_cover(&job.id, &meta, &work).await?;
-            self.db.queue_claimed_prepared_upload(
-                &job.id,
-                &PreparedUpload::Submission {
-                    video_path: video.to_string_lossy().into_owned(),
-                    cover_path: cover.to_string_lossy().into_owned(),
-                    mode: TransferMode::Translated,
-                    completion_status: JobStatus::Completed,
-                },
-            )?;
-            return Ok(());
+            return self
+                .queue_upload(
+                    job,
+                    &meta,
+                    &work,
+                    &video,
+                    TransferMode::Translated,
+                    JobStatus::Completed,
+                )
+                .await;
         }
 
         self.validate_subtitle_caches(&job.id, &meta.id, &work)?;
@@ -894,107 +771,76 @@ impl Pipeline {
             }
             result
         };
-        let (video, subtitle) = try_join_branches(video_fut, subtitle_fut).await?;
+        let (video, subtitle) = tokio::try_join!(video_fut, subtitle_fut)?;
         self.db
             .set_job_paths(&job.id, Some(&video.to_string_lossy()))?;
         let Some(subtitle) = subtitle else {
             // 无字幕时直传原片：之后用 `y2b subtitle` 命令补 CC 字幕。
             self.publish_metadata(&job.id, TransferMode::Direct, &meta, None)
                 .await?;
+            let work = video.parent().context("视频文件没有工作目录")?;
             return self
-                .prepare_direct_upload(
+                .queue_upload(
                     job,
                     &meta,
+                    work,
                     &video,
+                    TransferMode::Direct,
                     JobStatus::UploadedOriginalPendingSubtitle,
                 )
                 .await;
         };
         self.publish_metadata(&job.id, TransferMode::Translated, &meta, Some(&subtitle))
             .await?;
-        let prepared = {
-            let cover = self.download_cover(&job.id, &meta, &work).await?;
-            PreparedUpload::Submission {
-                video_path: video.to_string_lossy().into_owned(),
-                cover_path: cover.to_string_lossy().into_owned(),
-                mode: TransferMode::Translated,
-                completion_status: JobStatus::Completed,
-            }
-        };
-        self.db.queue_claimed_prepared_upload(&job.id, &prepared)?;
-        Ok(())
+        self.queue_upload(
+            job,
+            &meta,
+            &work,
+            &video,
+            TransferMode::Translated,
+            JobStatus::Completed,
+        )
+        .await
     }
 
     async fn run_direct(&self, job: &Job, meta: &VideoMetadata, work: &Path) -> Result<()> {
         let video_fut = self.download_video(&job.id, &job.url, meta, work);
         let metadata_fut = self.publish_metadata(&job.id, TransferMode::Direct, meta, None);
-        let (video, _) = try_join_branches(video_fut, metadata_fut).await?;
+        let (video, _) = tokio::try_join!(video_fut, metadata_fut)?;
         self.db
             .set_job_paths(&job.id, Some(&video.to_string_lossy()))?;
-        self.prepare_direct_upload(job, meta, &video, JobStatus::Completed)
-            .await
+        let work = video.parent().context("视频文件没有工作目录")?;
+        self.queue_upload(
+            job,
+            meta,
+            work,
+            &video,
+            TransferMode::Direct,
+            JobStatus::Completed,
+        )
+        .await
     }
 
-    async fn prepare_direct_upload(
+    /// 下载封面并把投稿计划持久化入队。
+    async fn queue_upload(
         &self,
         job: &Job,
         meta: &VideoMetadata,
+        work: &Path,
         video: &Path,
+        mode: TransferMode,
         completion_status: JobStatus,
     ) -> Result<()> {
-        let work = video.parent().context("视频文件没有工作目录")?;
         let cover = self.download_cover(&job.id, meta, work).await?;
         self.db.queue_claimed_prepared_upload(
             &job.id,
             &PreparedUpload::Submission {
                 video_path: video.to_string_lossy().into_owned(),
                 cover_path: cover.to_string_lossy().into_owned(),
-                mode: TransferMode::Direct,
+                mode,
                 completion_status,
             },
         )?;
-        Ok(())
-    }
-
-    fn validate_subtitle_caches(&self, job_id: &str, video_id: &str, work: &Path) -> Result<()> {
-        for quarantined in
-            quarantine_invalid_vtt_caches(work, video_id, &self.config.translation.source_lang)?
-        {
-            self.db.event(
-                Some(job_id),
-                "warn",
-                &format!("原始 VTT 缓存损坏，已隔离: {}", quarantined.display()),
-            )?;
-        }
-
-        let (segmented, translated, provenance) =
-            translation_cache_paths(work, video_id, &self.config.translation.source_lang);
-        if segmented.exists()
-            && let Err(error) = subtitle_flow::load_segmented_cache(&segmented)
-        {
-            quarantine_cache(&segmented)?;
-            quarantine_cache(&translated)?;
-            quarantine_cache(&provenance)?;
-            self.db.event(
-                Some(job_id),
-                "warn",
-                &format!("分句缓存损坏，已连同翻译缓存隔离: {error:#}"),
-            )?;
-            return Ok(());
-        }
-        if translated.exists()
-            && let Err(error) = validate_translation_cache(&self.config, video_id, work)
-        {
-            quarantine_cache(&translated)?;
-            quarantine_cache(&provenance)?;
-            self.db.event(
-                Some(job_id),
-                "warn",
-                &format!("翻译缓存不完整或 provenance 失配，已隔离: {error:#}"),
-            )?;
-        } else if !translated.exists() && provenance.exists() {
-            quarantine_cache(&provenance)?;
-        }
         Ok(())
     }
 
@@ -1069,8 +915,7 @@ impl Pipeline {
         let out = match run_monitored(cmd, Duration::from_secs(7200)).await {
             Ok(out) => out,
             Err(error) => {
-                let elapsed = stage.elapsed_ms();
-                let error = stage.fail(error, elapsed, 0);
+                let error = stage.fail_now(error, 0);
                 let error = if let Some(job) = self.db.get_job(job_id)? {
                     note_youtube_failure(
                         &self.db,
@@ -1086,19 +931,15 @@ impl Pipeline {
             }
         };
         let Some(path) = find_video(work, video_id) else {
-            let elapsed = stage.elapsed_ms();
-            return Err(stage.fail(
-                anyhow::anyhow!("yt-dlp 完成但未找到视频"),
-                elapsed,
-                out.peak_rss_kib,
-            ));
+            return Err(
+                stage.fail_now(anyhow::anyhow!("yt-dlp 完成但未找到视频"), out.peak_rss_kib)
+            );
         };
         if let Err(error) = self
             .validate_downloaded_video(job_id, &path, meta.duration, "video_download_probe")
             .await
         {
-            let elapsed = stage.elapsed_ms();
-            return Err(stage.fail(error, elapsed, out.peak_rss_kib));
+            return Err(stage.fail_now(error, out.peak_rss_kib));
         }
         self.db.reset_download_streak(DownloadStage::Prepare)?;
         output_guard.disarm();
@@ -1131,19 +972,14 @@ impl Pipeline {
         .arg(path);
         let out = match run_monitored(cmd, Duration::from_secs(60)).await {
             Ok(out) => out,
-            Err(error) => {
-                let elapsed = stage.elapsed_ms();
-                return Err(stage.fail(error, elapsed, 0));
-            }
+            Err(error) => return Err(stage.fail_now(error, 0)),
         };
         let probe = match media_from_probe(&out.stdout).and_then(|probe| {
             validate_media(probe, expected_duration, self.config.youtube.max_pixels)?;
             Ok(probe)
         }) {
             Ok(probe) => probe,
-            Err(error) => {
-                return Err(stage.fail(error, out.duration_ms, out.peak_rss_kib));
-            }
+            Err(error) => return Err(stage.fail(error, out.duration_ms, out.peak_rss_kib)),
         };
         let detail = match expected_duration {
             Some(expected) => format!(

@@ -52,15 +52,61 @@ pub(super) fn maintenance_hold_event_from_row(
     })
 }
 
-pub(super) fn query_text_rows(
+pub(super) fn query_rows<T>(
     connection: &Connection,
     sql: &str,
     params: impl rusqlite::Params,
-) -> Result<Vec<String>> {
+    map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>> {
     let mut query = connection.prepare(sql)?;
     Ok(query
-        .query_map(params, |row| row.get(0))?
+        .query_map(params, map)?
         .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub(super) fn setting_value(
+    connection: &Connection,
+    key: &str,
+) -> rusqlite::Result<Option<String>> {
+    connection
+        .query_row("SELECT value FROM settings WHERE key=?", [key], |r| {
+            r.get(0)
+        })
+        .optional()
+}
+
+pub(super) fn upsert_setting(
+    connection: &Connection,
+    key: &str,
+    value: &str,
+    updated_at: &str,
+) -> rusqlite::Result<usize> {
+    connection.execute(
+        "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+        params![key, value, updated_at],
+    )
+}
+
+pub(super) fn insert_event(
+    connection: &Connection,
+    level: &str,
+    message: &str,
+    created_at: &str,
+) -> rusqlite::Result<usize> {
+    connection.execute(
+        "INSERT INTO events(level,message,created_at) VALUES(?,?,?)",
+        params![level, message, created_at],
+    )
+}
+
+/// 读取以文本存储的枚举列；解析失败按该列的转换错误上报。
+fn enum_column<T: FromStr<Err = anyhow::Error>>(
+    r: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<T> {
+    T::from_str(&r.get::<_, String>(index)?).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, error.into())
+    })
 }
 
 pub(super) fn push_maintenance_blocker(
@@ -78,12 +124,8 @@ pub(super) fn push_maintenance_blocker(
 }
 
 pub(super) fn channel_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Channel> {
-    let transfer_mode = TransferMode::from_str(&r.get::<_, String>(5)?).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, error.into())
-    })?;
-    let priority = ChannelPriority::from_str(&r.get::<_, String>(6)?).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(6, rusqlite::types::Type::Text, error.into())
-    })?;
+    let transfer_mode = enum_column(r, 5)?;
+    let priority = enum_column(r, 6)?;
     Ok(Channel {
         source_lang: r
             .get::<_, Option<String>>(16)?
@@ -113,12 +155,8 @@ pub(super) fn channel_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Channe
 }
 
 pub(super) fn candidate_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<VideoCandidate> {
-    let source = CandidateSource::from_str(&r.get::<_, String>(5)?).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, error.into())
-    })?;
-    let gate_state = GateState::from_str(&r.get::<_, String>(7)?).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Text, error.into())
-    })?;
+    let source = enum_column(r, 5)?;
+    let gate_state: GateState = enum_column(r, 7)?;
     Ok(VideoCandidate {
         video_id: r.get(0)?,
         channel_id: r.get(1)?,
@@ -162,12 +200,8 @@ pub(super) fn parse_opt(s: Option<String>) -> rusqlite::Result<Option<DateTime<U
     s.map(parse).transpose()
 }
 pub(super) fn job_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
-    let status = JobStatus::from_str(&r.get::<_, String>(5)?).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, error.into())
-    })?;
-    let transfer_mode = TransferMode::from_str(&r.get::<_, String>(6)?).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(6, rusqlite::types::Type::Text, error.into())
-    })?;
+    let status = enum_column(r, 5)?;
+    let transfer_mode = enum_column(r, 6)?;
     Ok(Job {
         id: r.get(0)?,
         channel_id: r.get(1)?,

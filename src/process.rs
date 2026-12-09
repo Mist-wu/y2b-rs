@@ -28,16 +28,16 @@ async fn read_capped<R: tokio::io::AsyncRead + Unpin>(
         let mut buf = captured.lock().unwrap();
         buf.extend_from_slice(&chunk[..n]);
         if buf.len() > MAX_CAPTURE_BYTES + chunk.len() {
-            let drop = buf.len() - MAX_CAPTURE_BYTES;
-            buf.drain(..drop);
+            keep_tail(&mut buf);
         }
     }
-    let mut buf = captured.lock().unwrap();
-    if buf.len() > MAX_CAPTURE_BYTES {
-        let drop = buf.len() - MAX_CAPTURE_BYTES;
-        buf.drain(..drop);
-    }
+    keep_tail(&mut captured.lock().unwrap());
     Ok(())
+}
+
+fn keep_tail(buf: &mut Vec<u8>) {
+    let excess = buf.len().saturating_sub(MAX_CAPTURE_BYTES);
+    buf.drain(..excess);
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +97,8 @@ impl ProcessTimeoutFailure {
     }
 }
 
+type ReaderTask = tokio::task::JoinHandle<std::io::Result<()>>;
+
 /// `run_monitored` future 被 `try_join!` 等调用方取消时，Tokio 的
 /// `kill_on_drop` 只保证终止直接子进程，无法覆盖 yt-dlp PyInstaller 启动器 fork
 /// 出来的后代。用独立进程组的 RAII guard 补齐取消路径，避免孤儿下载继续写
@@ -133,16 +135,34 @@ fn take_captured(
     started: Instant,
     peak: u64,
 ) -> ProcessOutput {
-    let out = std::mem::take(&mut *stdout_capture.lock().unwrap());
-    let err = std::mem::take(&mut *stderr_capture.lock().unwrap());
-    let stdout = String::from_utf8_lossy(&out).to_string();
-    let stderr = String::from_utf8_lossy(&err).to_string();
+    let take = |capture: &Mutex<Vec<u8>>| {
+        String::from_utf8_lossy(&std::mem::take(&mut *capture.lock().unwrap())).to_string()
+    };
     ProcessOutput {
-        stdout,
-        stderr,
+        stdout: take(stdout_capture),
+        stderr: take(stderr_capture),
         duration_ms: started.elapsed().as_millis() as i64,
         peak_rss_kib: peak,
     }
+}
+
+/// 终止整个进程组并回收直接子进程。`start_kill` 是 killpg 失败时对直接子进程的
+/// 兜底。先显式终止仍在运行的读取任务，不能让它们继续等待 PyInstaller 后代继承的
+/// 输出管道；已完成的读取任务不能传入（JoinHandle 完成后不可再次 await）。
+async fn kill_and_reap(
+    process_group: &mut ProcessGroupGuard,
+    child: &mut tokio::process::Child,
+    mut readers: [Option<&mut ReaderTask>; 2],
+) {
+    process_group.kill();
+    let _ = child.start_kill();
+    for reader in readers.iter().flatten() {
+        reader.abort();
+    }
+    for reader in readers.iter_mut().flatten() {
+        let _ = reader.await;
+    }
+    let _ = child.wait().await;
 }
 
 pub async fn run_monitored(mut command: Command, timeout: Duration) -> Result<ProcessOutput> {
@@ -187,15 +207,8 @@ pub async fn run_monitored(mut command: Command, timeout: Duration) -> Result<Pr
     {
         Ok(result) => result?,
         Err(_) => {
-            process_group.kill();
-            // `start_kill` 是 killpg 失败时对直接子进程的兜底。先显式终止两个
-            // 读取任务，不能让它们继续等待 PyInstaller 后代继承的输出管道。
-            let _ = child.start_kill();
-            stdout_task.abort();
-            stderr_task.abort();
-            let _ = stdout_task.await;
-            let _ = stderr_task.await;
-            let _ = child.wait().await;
+            let readers = [Some(&mut stdout_task), Some(&mut stderr_task)];
+            kill_and_reap(&mut process_group, &mut child, readers).await;
             let peak = *peak_cell.lock().unwrap();
             let output = take_captured(&stdout_capture, &stderr_capture, started, peak);
             return Err(ProcessTimeoutFailure {
@@ -224,19 +237,12 @@ pub async fn run_monitored(mut command: Command, timeout: Duration) -> Result<Pr
                 stderr_complete = true;
             }
             _ = tokio::time::sleep_until(drain_deadline) => {
-                let stdout_was_complete = stdout_complete;
-                process_group.kill();
-                let _ = child.start_kill();
-                if !stdout_complete {
-                    stdout_task.abort();
-                    let _ = (&mut stdout_task).await;
-                }
-                if !stderr_complete {
-                    stderr_task.abort();
-                    let _ = (&mut stderr_task).await;
-                }
-                let _ = child.wait().await;
-                if stdout_was_complete {
+                let readers = [
+                    (!stdout_complete).then_some(&mut stdout_task),
+                    (!stderr_complete).then_some(&mut stderr_task),
+                ];
+                kill_and_reap(&mut process_group, &mut child, readers).await;
+                if stdout_complete {
                     tracing::warn!(
                         pid,
                         "直接子进程已退出，但后代仍持有 stderr；已终止进程组并保留完整 stdout"
@@ -366,19 +372,7 @@ mod tests {
             .trim()
             .parse()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            // SAFETY: signal 0 only checks whether this test-owned PID still exists.
-            let alive = unsafe { libc::kill(grandchild, 0) } == 0;
-            if !alive {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "超时后代进程仍存活: {grandchild}"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        assert_process_killed(grandchild, "超时后代进程仍存活").await;
     }
 
     #[tokio::test]

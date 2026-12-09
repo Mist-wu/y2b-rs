@@ -200,8 +200,7 @@ pub(super) fn cc_cues_from(cues: &[Cue], max_to: Option<f64>) -> Vec<CcCue> {
 }
 
 /// B 站稿件上传后尚未处理完成时，view 接口返回 code=-404（“啥都木有”）。
-/// 该错误是瞬时的，应在稍后重试。
-/// 稿件刚上传、B站还在处理：查询会短暂返回 -404，值得退避重试。
+/// 该错误是瞬时的，值得退避重试。
 pub(super) fn is_bilibili_video_not_ready(error: &anyhow::Error) -> bool {
     error
         .chain()
@@ -402,6 +401,23 @@ impl Pipeline {
         Ok(cc_cues)
     }
 
+    /// 把 attempt 固定为 uncertain 并返回对应错误；写库失败也并入错误说明。
+    fn uncertain_submission(
+        &self,
+        job_id: &str,
+        attempt_id: &str,
+        detail: String,
+    ) -> anyhow::Error {
+        let detail = match self
+            .db
+            .mark_subtitle_attempt_uncertain(job_id, attempt_id, &detail)
+        {
+            Ok(()) => detail,
+            Err(mark_error) => format!("{detail}；写入 uncertain 失败: {mark_error:#}"),
+        };
+        CcSubmissionUncertainError { detail }.into()
+    }
+
     pub(super) async fn backfill_cc_subtitle_for_job(
         &self,
         job: &Job,
@@ -508,15 +524,7 @@ impl Pipeline {
             }
             let detail =
                 format!("字幕 attempt={attempt_id} 调用后响应丢失、超时或无法验证: {error:#}");
-            let detail =
-                match self
-                    .db
-                    .mark_subtitle_attempt_uncertain(&job.id, &attempt_id, &detail)
-                {
-                    Ok(()) => detail,
-                    Err(mark_error) => format!("{detail}；写入 uncertain 失败: {mark_error:#}"),
-                };
-            return Err(CcSubmissionUncertainError { detail }.into());
+            return Err(self.uncertain_submission(&job.id, &attempt_id, detail));
         }
         // 外部明确成功后，attempt 与任务/领取终态必须一起提交；本地失败则固定为
         // uncertain，下一次只查询平台，审计事件失败也不能触发第二次 submit。
@@ -527,15 +535,7 @@ impl Pipeline {
         {
             let detail =
                 format!("Bilibili 已接受字幕 attempt={attempt_id}，但本地确认事务失败: {error:#}");
-            let detail =
-                match self
-                    .db
-                    .mark_subtitle_attempt_uncertain(&job.id, &attempt_id, &detail)
-                {
-                    Ok(()) => detail,
-                    Err(mark_error) => format!("{detail}；写入 uncertain 失败: {mark_error:#}"),
-                };
-            return Err(CcSubmissionUncertainError { detail }.into());
+            return Err(self.uncertain_submission(&job.id, &attempt_id, detail));
         }
         self.db.event(
             Some(&job.id),

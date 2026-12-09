@@ -300,8 +300,9 @@ pub fn normalize_source_lang(lang: &str) -> Result<String> {
     Ok(tag.to_string())
 }
 
-pub fn validate_source_lang(lang: &str) -> Result<()> {
-    normalize_source_lang(lang).map(drop)
+fn positive<T: Default + PartialOrd>(value: T, key: &str) -> Result<()> {
+    anyhow::ensure!(value > T::default(), "{key} 必须大于 0");
+    Ok(())
 }
 
 pub(crate) fn matches_bcp47_source_lang(source: &str, language: &str) -> bool {
@@ -426,46 +427,31 @@ impl Config {
 
         self.validate_discovery()?;
         self.validate_websub()?;
-        anyhow::ensure!(
-            self.ai.segment_max_cues > 0,
-            "ai.segment_max_cues 必须大于 0"
-        );
+        positive(self.ai.segment_max_cues, "ai.segment_max_cues")?;
         anyhow::ensure!(
             self.ai.segment_overlap_cues < self.ai.segment_max_cues,
             "ai.segment_overlap_cues 必须小于 ai.segment_max_cues"
         );
-        anyhow::ensure!(
-            self.ai.context_window_tokens > 0,
-            "ai.context_window_tokens 必须大于 0"
-        );
-        anyhow::ensure!(
-            self.ai.safe_context_tokens > 0,
-            "ai.safe_context_tokens 必须大于 0"
-        );
+        positive(self.ai.context_window_tokens, "ai.context_window_tokens")?;
+        positive(self.ai.safe_context_tokens, "ai.safe_context_tokens")?;
         anyhow::ensure!(
             self.ai.safe_context_tokens <= self.ai.context_window_tokens,
             "ai.safe_context_tokens 必须小于等于 ai.context_window_tokens"
         );
         if let Some(limit) = self.ai.daily_token_limit {
-            anyhow::ensure!(limit > 0, "ai.daily_token_limit 必须大于 0");
+            positive(limit, "ai.daily_token_limit")?;
         }
-        anyhow::ensure!(
-            self.ai.translation_batch_cues > 0,
-            "ai.translation_batch_cues 必须大于 0"
-        );
-        anyhow::ensure!(
-            self.ai.translation_concurrency > 0,
-            "ai.translation_concurrency 必须大于 0"
-        );
-        anyhow::ensure!(self.ai.timeout_seconds > 0, "ai.timeout_seconds 必须大于 0");
+        positive(self.ai.translation_batch_cues, "ai.translation_batch_cues")?;
+        positive(
+            self.ai.translation_concurrency,
+            "ai.translation_concurrency",
+        )?;
+        positive(self.ai.timeout_seconds, "ai.timeout_seconds")?;
         anyhow::ensure!(
             self.ai.translation_batch_retries <= MAX_TRANSLATION_BATCH_RETRIES,
             "ai.translation_batch_retries 不能大于 {MAX_TRANSLATION_BATCH_RETRIES}"
         );
-        anyhow::ensure!(
-            self.monitor.max_attempts > 0,
-            "monitor.max_attempts 必须大于 0"
-        );
+        positive(self.monitor.max_attempts, "monitor.max_attempts")?;
         anyhow::ensure!(
             self.storage.warn_free_gib >= self.storage.stop_free_gib,
             "storage.warn_free_gib 必须大于等于 storage.stop_free_gib"
@@ -474,11 +460,11 @@ impl Config {
             self.youtube.max_fps.is_finite() && self.youtube.max_fps > 0.0,
             "youtube.max_fps 必须是有限且大于 0 的数"
         );
-        anyhow::ensure!(self.youtube.max_pixels > 0, "youtube.max_pixels 必须大于 0");
-        anyhow::ensure!(
-            self.bilibili.submit_interval_seconds > 0,
-            "bilibili.submit_interval_seconds 必须大于 0"
-        );
+        positive(self.youtube.max_pixels, "youtube.max_pixels")?;
+        positive(
+            self.bilibili.submit_interval_seconds,
+            "bilibili.submit_interval_seconds",
+        )?;
         anyhow::ensure!(
             !self.translation.target_lang.trim().is_empty(),
             "translation.target_lang 不能为空"
@@ -543,31 +529,25 @@ impl Config {
             (1..=24 * 60).contains(&self.monitor.prediction_window_minutes),
             "monitor.prediction_window_minutes 必须在 1..=1440"
         );
-        anyhow::ensure!(
-            self.monitor.prediction_hot_poll_seconds > 0,
-            "monitor.prediction_hot_poll_seconds 必须大于 0"
-        );
-        anyhow::ensure!(
-            self.monitor.prediction_cold_poll_minutes > 0,
-            "monitor.prediction_cold_poll_minutes 必须大于 0"
-        );
-        anyhow::ensure!(
-            self.monitor.prediction_fallback_poll_minutes > 0,
-            "monitor.prediction_fallback_poll_minutes 必须大于 0"
-        );
-        anyhow::ensure!(
-            self.monitor.prediction_min_samples > 0,
-            "monitor.prediction_min_samples 必须大于 0"
-        );
-        anyhow::ensure!(
-            self.monitor.reconcile_hours > 0,
-            "monitor.reconcile_hours 必须大于 0"
-        );
-        anyhow::ensure!(
-            self.monitor.reconcile_limit > 0,
-            "monitor.reconcile_limit 必须大于 0"
-        );
-        validate_source_lang(&self.translation.source_lang)?;
+        positive(
+            self.monitor.prediction_hot_poll_seconds,
+            "monitor.prediction_hot_poll_seconds",
+        )?;
+        positive(
+            self.monitor.prediction_cold_poll_minutes,
+            "monitor.prediction_cold_poll_minutes",
+        )?;
+        positive(
+            self.monitor.prediction_fallback_poll_minutes,
+            "monitor.prediction_fallback_poll_minutes",
+        )?;
+        positive(
+            self.monitor.prediction_min_samples,
+            "monitor.prediction_min_samples",
+        )?;
+        positive(self.monitor.reconcile_hours, "monitor.reconcile_hours")?;
+        positive(self.monitor.reconcile_limit, "monitor.reconcile_limit")?;
+        normalize_source_lang(&self.translation.source_lang)?;
         Ok(())
     }
 }

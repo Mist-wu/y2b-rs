@@ -1,4 +1,4 @@
-use super::{rows::format_timestamp, *};
+use super::{rows::*, *};
 
 /// 返回需要拦截的原因。有历史窗口时，发布时间缺失的任务也必须等待核对。
 pub(super) fn publication_block(
@@ -97,11 +97,7 @@ impl Database {
                 )?;
             }
         }
-        tx.execute(
-            "INSERT INTO settings(key,value,updated_at) VALUES('watch.liveness',?,?)
-             ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-            params![state, format_timestamp(at)],
-        )?;
+        upsert_setting(&tx, "watch.liveness", state, &format_timestamp(at))?;
         tx.commit()?;
         Ok(())
     }

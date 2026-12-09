@@ -6,7 +6,7 @@ use super::ai::{
     segment_cue_tokens, translation_cue_tokens,
 };
 use super::{Pipeline, StageGuard};
-use crate::config::{BatchMode, matches_source_lang};
+use crate::config::{BatchMode, Config, matches_source_lang};
 use crate::model::Job;
 use crate::model::VideoMetadata;
 use crate::monitor::ytdlp_command;
@@ -14,6 +14,7 @@ use crate::process::run_monitored;
 use crate::subtitle::{self, Cue};
 use anyhow::{Context, Result, bail};
 use futures::{StreamExt, stream};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -230,11 +231,9 @@ pub(super) fn validate_translation_indexes(
 }
 
 pub(super) fn load_segmented_cache(path: &Path) -> Result<Option<Vec<Cue>>> {
-    if !path.exists() {
+    let Some(mut cues) = load_validated_translation_checkpoint(path)? else {
         return Ok(None);
-    }
-    let mut cues = subtitle::load_json(path).with_context(|| format!("读取 {}", path.display()))?;
-    validate_cached_cues(&cues)?;
+    };
     for cue in &mut cues {
         cue.translation = None;
     }
@@ -346,6 +345,17 @@ pub(super) fn append_core_ranges(
     Ok(())
 }
 
+/// AI 批次第 `attempt` 次失败后的指数退避：1s, 2s, 4s…，上限 30s。
+async fn ai_retry_backoff(attempt: usize) {
+    sleep(crate::retry::jittered_backoff(
+        Duration::from_secs(1),
+        (attempt - 1) as u32,
+        crate::retry::random_jitter_factor(),
+        Duration::from_secs(30),
+    ))
+    .await;
+}
+
 const SUBTITLE_TRACKS_TEMPLATE: &str = "%(.{subtitles,automatic_captions})j";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -380,12 +390,7 @@ pub(super) fn pick_subtitle_file(
     video_id: &str,
     source: &str,
 ) -> Result<Option<PathBuf>> {
-    Ok(fs::read_dir(work)?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| {
-            path.extension().is_some_and(|ext| ext == "vtt")
-                && path.metadata().is_ok_and(|metadata| metadata.len() > 0)
-        })
+    Ok(non_empty_vtt_files(work)?
         .filter_map(|path| {
             let language = subtitle_language_tag(&path, video_id);
             matches_source_lang(source, &language)
@@ -400,14 +405,18 @@ fn pick_subtitle_file_for_language(
     video_id: &str,
     language: &str,
 ) -> Result<Option<PathBuf>> {
+    Ok(non_empty_vtt_files(work)?
+        .filter(|path| subtitle_language_tag(path, video_id) == language)
+        .min())
+}
+
+fn non_empty_vtt_files(work: &Path) -> Result<impl Iterator<Item = PathBuf>> {
     Ok(fs::read_dir(work)?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
         .filter(|path| {
             path.extension().is_some_and(|ext| ext == "vtt")
                 && path.metadata().is_ok_and(|metadata| metadata.len() > 0)
-                && subtitle_language_tag(path, video_id) == language
-        })
-        .min())
+        }))
 }
 
 /// 优先精确标签，其次为原始自动字幕，最后选择同语言变体。
@@ -535,7 +544,185 @@ fn subtitle_download_args(track: &SubtitleTrack) -> Vec<String> {
     ]
 }
 
+const TRANSLATION_CACHE_PROVENANCE_SCHEMA: u32 = 1;
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TranslationCacheProvenance {
+    schema: u32,
+    video_id: String,
+    source_lang: String,
+    target_lang: String,
+    provider: String,
+    model: String,
+    thinking: String,
+    policy_path: String,
+    policy_sha256: Option<String>,
+}
+
+pub(super) fn translation_cache_paths(
+    work: &Path,
+    video_id: &str,
+    lang: &str,
+) -> (PathBuf, PathBuf, PathBuf) {
+    let segmented = work.join(format!("{video_id}.{lang}.segmented.json"));
+    let translated = work.join(format!("{video_id}.{lang}-zh-CN.translated.json"));
+    let provenance = work.join(format!(
+        "{video_id}.{lang}-zh-CN.translated.provenance.json"
+    ));
+    (segmented, translated, provenance)
+}
+
+pub(super) fn expected_translation_provenance(
+    config: &Config,
+    video_id: &str,
+) -> TranslationCacheProvenance {
+    use sha2::{Digest, Sha256};
+
+    let policy_sha256 = fs::read(&config.ai.policy)
+        .ok()
+        .map(|content| hex::encode(Sha256::digest(content)));
+    TranslationCacheProvenance {
+        schema: TRANSLATION_CACHE_PROVENANCE_SCHEMA,
+        video_id: video_id.to_string(),
+        source_lang: config.translation.source_lang.clone(),
+        target_lang: config.translation.target_lang.clone(),
+        provider: config.ai.provider.clone(),
+        model: config.ai.translation_model.clone(),
+        thinking: config.ai.thinking.clone(),
+        policy_path: config.ai.policy.to_string_lossy().into_owned(),
+        policy_sha256,
+    }
+}
+
+pub(super) fn write_translation_provenance(
+    path: &Path,
+    provenance: &TranslationCacheProvenance,
+) -> Result<()> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("translation.provenance.json");
+    let temporary = path.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| {
+        fs::write(&temporary, serde_json::to_vec_pretty(provenance)?)?;
+        fs::rename(&temporary, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn validate_translation_cache(config: &Config, video_id: &str, work: &Path) -> Result<()> {
+    let (segmented, translated, provenance_path) =
+        translation_cache_paths(work, video_id, &config.translation.source_lang);
+    let source = load_segmented_cache(&segmented)?.context("翻译缓存缺少有效分句来源")?;
+    let provenance: TranslationCacheProvenance =
+        serde_json::from_slice(&fs::read(&provenance_path).with_context(|| {
+            format!(
+                "读取翻译缓存 provenance 失败: {}",
+                provenance_path.display()
+            )
+        })?)
+        .context("翻译缓存 provenance 不是有效 JSON")?;
+    let expected = expected_translation_provenance(config, video_id);
+    if provenance.source_lang != expected.source_lang
+        || provenance.target_lang != expected.target_lang
+    {
+        bail!(
+            "翻译缓存语言对 {}->{} 与当前 {}->{} 不匹配",
+            provenance.source_lang,
+            provenance.target_lang,
+            expected.source_lang,
+            expected.target_lang
+        )
+    }
+    if provenance != expected {
+        bail!("翻译缓存 provenance 与当前视频、模型或策略不匹配")
+    }
+    load_translation_checkpoint(&translated, &source)?.context("翻译缓存文件不存在")?;
+    Ok(())
+}
+
+fn quarantine_cache(path: &Path) -> Result<Option<PathBuf>> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("cache");
+    let quarantined = path.with_file_name(format!("{name}.corrupt-{}", uuid::Uuid::new_v4()));
+    fs::rename(path, &quarantined)
+        .with_context(|| format!("隔离损坏缓存失败: {}", path.display()))?;
+    Ok(Some(quarantined))
+}
+
+fn quarantine_invalid_vtt_caches(work: &Path, video_id: &str, lang: &str) -> Result<Vec<PathBuf>> {
+    let mut quarantined = Vec::new();
+    while let Some(path) = pick_subtitle_file(work, video_id, lang)? {
+        if subtitle::parse_vtt(&path).is_ok() {
+            break;
+        }
+        if let Some(path) = quarantine_cache(&path)? {
+            quarantined.push(path);
+        }
+    }
+    Ok(quarantined)
+}
+
 impl Pipeline {
+    pub(super) fn validate_subtitle_caches(
+        &self,
+        job_id: &str,
+        video_id: &str,
+        work: &Path,
+    ) -> Result<()> {
+        for quarantined in
+            quarantine_invalid_vtt_caches(work, video_id, &self.config.translation.source_lang)?
+        {
+            self.db.event(
+                Some(job_id),
+                "warn",
+                &format!("原始 VTT 缓存损坏，已隔离: {}", quarantined.display()),
+            )?;
+        }
+
+        let (segmented, translated, provenance) =
+            translation_cache_paths(work, video_id, &self.config.translation.source_lang);
+        if segmented.exists()
+            && let Err(error) = load_segmented_cache(&segmented)
+        {
+            quarantine_cache(&segmented)?;
+            quarantine_cache(&translated)?;
+            quarantine_cache(&provenance)?;
+            self.db.event(
+                Some(job_id),
+                "warn",
+                &format!("分句缓存损坏，已连同翻译缓存隔离: {error:#}"),
+            )?;
+            return Ok(());
+        }
+        if translated.exists()
+            && let Err(error) = validate_translation_cache(&self.config, video_id, work)
+        {
+            quarantine_cache(&translated)?;
+            quarantine_cache(&provenance)?;
+            self.db.event(
+                Some(job_id),
+                "warn",
+                &format!("翻译缓存不完整或 provenance 失配，已隔离: {error:#}"),
+            )?;
+        } else if !translated.exists() && provenance.exists() {
+            quarantine_cache(&provenance)?;
+        }
+        Ok(())
+    }
+
     /// 完整缓存可直接复用；只有允许补齐时才下载字幕或续传缺失的翻译批次。
     pub(super) async fn prepare_translated_subtitle(
         &self,
@@ -545,7 +732,7 @@ impl Pipeline {
         redownload_if_missing: bool,
     ) -> Result<Option<Vec<Cue>>> {
         let (segmented, translated, _) =
-            super::translation_cache_paths(work, &meta.id, &self.config.translation.source_lang);
+            translation_cache_paths(work, &meta.id, &self.config.translation.source_lang);
 
         let cached = match load_segmented_cache(&segmented) {
             Ok(Some(cues)) => {
@@ -680,10 +867,7 @@ impl Pipeline {
         probe.arg(url);
         let probed = match run_monitored(probe, Duration::from_secs(120)).await {
             Ok(output) => output,
-            Err(error) => {
-                let elapsed = stage.elapsed_ms();
-                return Err(stage.fail(error, elapsed, 0)).context("字幕轨道查询失败");
-            }
+            Err(error) => return Err(stage.fail_now(error, 0)).context("字幕轨道查询失败"),
         };
         let metadata = match parse_subtitle_tracks(&probed.stdout) {
             Ok(metadata) => metadata,
@@ -745,22 +929,12 @@ impl Pipeline {
                 )?;
                 Ok(found)
             }
-            Err(error) => {
-                let elapsed = stage.elapsed_ms();
-                Err(stage.fail(error, elapsed, probed.peak_rss_kib)).context("字幕下载失败")
-            }
+            Err(error) => Err(stage.fail_now(error, probed.peak_rss_kib)).context("字幕下载失败"),
         }
     }
 
     pub(super) async fn segment(&self, job_id: &str, cues: &[Cue]) -> Result<Vec<Cue>> {
-        let mut stage = StageGuard::start(
-            &self.db,
-            job_id,
-            "segmentation",
-            Some(&self.config.ai.provider),
-            Some(&self.config.ai.model),
-            Some(&self.config.ai.thinking),
-        )?;
+        let mut stage = self.ai_stage(job_id, "segmentation", &self.config.ai.model)?;
         let budget = self.ai_token_budget()?;
         let estimated = estimate_segment_tokens(cues);
         let estimated_bytes = estimate_segment_argument_bytes(cues);
@@ -781,10 +955,7 @@ impl Pipeline {
                 .await;
             let (local, elapsed, rss) = match batch {
                 Ok(result) => result,
-                Err(error) => {
-                    let elapsed = stage.elapsed_ms();
-                    return Err(stage.fail(error, elapsed, 0));
-                }
+                Err(error) => return Err(stage.fail_now(error, 0)),
             };
             ranges = local;
             duration += elapsed;
@@ -818,10 +989,7 @@ impl Pipeline {
                     .await;
                 let (local, elapsed, rss) = match batch {
                     Ok(result) => result,
-                    Err(error) => {
-                        let wall = stage.elapsed_ms();
-                        return Err(stage.fail(error, wall, peak));
-                    }
+                    Err(error) => return Err(stage.fail_now(error, peak)),
                 };
                 let chosen_end = if has_more {
                     choose_adaptive_boundary(
@@ -913,13 +1081,7 @@ impl Pipeline {
                         last_error.as_ref().expect("分句重试前必有错误")
                     ),
                 )?;
-                sleep(crate::retry::jittered_backoff(
-                    Duration::from_secs(1),
-                    (attempt - 1) as u32,
-                    crate::retry::random_jitter_factor(),
-                    Duration::from_secs(30),
-                ))
-                .await;
+                ai_retry_backoff(attempt).await;
             }
         }
         let (r, local) = result.ok_or_else(|| {
@@ -935,14 +1097,7 @@ impl Pipeline {
         cues: &mut [Cue],
         checkpoint: &Path,
     ) -> Result<()> {
-        let mut stage = StageGuard::start(
-            &self.db,
-            job_id,
-            "translation",
-            Some(&self.config.ai.provider),
-            Some(&self.config.ai.translation_model),
-            Some(&self.config.ai.thinking),
-        )?;
+        let mut stage = self.ai_stage(job_id, "translation", &self.config.ai.translation_model)?;
         let budget = self.ai_token_budget()?;
         let estimated = estimate_translation_tokens(cues);
         let batches = if self.config.ai.batch_mode == BatchMode::WholeVideo {
@@ -1044,6 +1199,7 @@ impl Pipeline {
         let mut peak_rss_kib = 0;
         let mut last_error = None;
         let mut feedback: Option<String> = None;
+        let range = format!("{}..{}", start, start + chunk.len());
 
         for attempt in 1..=attempts {
             let mut call_payload = payload.clone();
@@ -1074,9 +1230,7 @@ impl Pipeline {
                                     Some(job_id),
                                     "warn",
                                     &format!(
-                                        "翻译批次 {}..{} 输出无效，带反馈重试: {error_message}",
-                                        start,
-                                        start + chunk.len()
+                                        "翻译批次 {range} 输出无效，带反馈重试: {error_message}"
                                     ),
                                 )?;
                                 continue;
@@ -1106,21 +1260,11 @@ impl Pipeline {
             self.db.event(
                 Some(job_id),
                 if attempt < attempts { "warn" } else { "error" },
-                &format!(
-                    "翻译批次 {}..{} 第 {attempt}/{attempts} 次失败: {error}",
-                    start,
-                    start + chunk.len()
-                ),
+                &format!("翻译批次 {range} 第 {attempt}/{attempts} 次失败: {error}"),
             )?;
             if attempt < attempts {
-                // 指数退避：1s, 2s, 4s… 对偶发故障收敛，同时限制上游 API 压力。
-                sleep(crate::retry::jittered_backoff(
-                    Duration::from_secs(1),
-                    (attempt - 1) as u32,
-                    crate::retry::random_jitter_factor(),
-                    Duration::from_secs(30),
-                ))
-                .await;
+                // 指数退避对偶发故障收敛，同时限制上游 API 压力。
+                ai_retry_backoff(attempt).await;
             }
         }
 
@@ -1130,11 +1274,7 @@ impl Pipeline {
             self.db.event(
                 Some(job_id),
                 "warn",
-                &format!(
-                    "翻译批次 {}..{} 重试耗尽，自动降半重试",
-                    start,
-                    start + chunk.len()
-                ),
+                &format!("翻译批次 {range} 重试耗尽，自动降半重试"),
             )?;
             return self
                 .split_translation_batch(
@@ -1150,11 +1290,7 @@ impl Pipeline {
 
         Err(last_error
             .expect("translation retry loop must run at least once")
-            .context(format!(
-                "翻译批次 {}..{} 在 {attempts} 次尝试后失败",
-                start,
-                start + chunk.len()
-            )))
+            .context(format!("翻译批次 {range} 在 {attempts} 次尝试后失败")))
     }
 
     /// 把翻译批次拆成左右两半分别重试，合并结果；用于结构无效或持续失败定位问题。

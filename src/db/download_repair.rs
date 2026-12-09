@@ -1,4 +1,4 @@
-use super::{rows::format_timestamp, *};
+use super::{rows::*, *};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +118,14 @@ pub struct RepairLease {
     deadline: String,
 }
 
+fn incident_open(connection: &Connection, source: &str) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM upload_incidents WHERE source=? AND end_ms IS NULL)",
+        [source],
+        |r| r.get(0),
+    )
+}
+
 impl Database {
     pub fn download_profile(&self) -> Result<DownloadProfile> {
         Ok(self
@@ -133,22 +141,15 @@ impl Database {
         let mut c = self.conn();
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let now = Utc::now();
-        let stored: Option<String> = tx
-            .query_row("SELECT value FROM settings WHERE key=?", [PROFILE], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        let mut profile: DownloadProfile = stored
+        let mut profile: DownloadProfile = setting_value(&tx, PROFILE)?
             .map(|v| serde_json::from_str(&v))
             .transpose()?
             .unwrap_or_default();
         profile.family = family;
         profile.family_until = family.map(|_| now + chrono::Duration::hours(ROUTE_TTL_HOURS));
-        tx.execute("INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",params![PROFILE,serde_json::to_string(&profile)?,format_timestamp(now)])?;
-        tx.execute(
-            "INSERT INTO events(level,message,created_at) VALUES('warn',?,?)",
-            params![message, format_timestamp(now)],
-        )?;
+        let now = format_timestamp(now);
+        upsert_setting(&tx, PROFILE, &serde_json::to_string(&profile)?, &now)?;
+        insert_event(&tx, "warn", message, &now)?;
         tx.commit()?;
         Ok(())
     }
@@ -158,7 +159,7 @@ impl Database {
     }
 
     pub fn download_paused(&self) -> Result<bool> {
-        Ok(self.conn().query_row("SELECT EXISTS(SELECT 1 FROM upload_incidents WHERE source='download' AND end_ms IS NULL)", [], |r|r.get(0))?)
+        Ok(incident_open(&self.conn(), RepairKind::Download.source())?)
     }
 
     pub fn reset_download_streak(&self, stage: DownloadStage) -> Result<()> {
@@ -174,14 +175,7 @@ impl Database {
             DownloadStage::Cover => RepairKind::Cover,
             _ => RepairKind::Download,
         };
-        let previous: Option<String> = tx
-            .query_row(
-                "SELECT value FROM settings WHERE key=?",
-                [stage.streak_key()],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let previous = previous
+        let previous = setting_value(&tx, stage.streak_key())?
             .map(|s| serde_json::from_str::<FailureSample>(&s))
             .transpose()?
             .filter(|p| p.at <= sample.at && sample.at - p.at <= chrono::Duration::minutes(15));
@@ -211,10 +205,7 @@ impl Database {
             )?;
             if inserted == 1 {
                 let message = format!("跨频道{}连续失败，已安排样本探测", kind.label());
-                tx.execute(
-                    "INSERT INTO events(level,message,created_at) VALUES('warn',?,?)",
-                    params![message, now],
-                )?;
+                insert_event(&tx, "warn", &message, &now)?;
                 tracing::warn!("{message}");
             }
             match kind {
@@ -230,7 +221,12 @@ impl Database {
                 )?,
             };
         } else {
-            tx.execute("INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",params![stage.streak_key(),serde_json::to_string(&sample)?,now])?;
+            upsert_setting(
+                &tx,
+                stage.streak_key(),
+                &serde_json::to_string(&sample)?,
+                &now,
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -261,11 +257,7 @@ impl Database {
             return Ok(None);
         };
         let request = serde_json::from_str(&value)?;
-        let confirmed = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM upload_incidents WHERE source=? AND end_ms IS NULL)",
-            [kind.source()],
-            |r| r.get(0),
-        )?;
+        let confirmed = incident_open(&tx, kind.source())?;
         tx.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('download.probe_lease',?1,?1)", [&deadline])?;
         tx.commit()?;
         Ok(Some(RepairLease {
@@ -285,10 +277,7 @@ impl Database {
             "{}探测确认故障，暂停领取依赖该环节的任务",
             lease.kind.label()
         );
-        tx.execute(
-            "INSERT INTO events(level,message,created_at) VALUES('error',?,?)",
-            params![message, format_timestamp(Utc::now())],
-        )?;
+        insert_event(&tx, "error", &message, &format_timestamp(Utc::now()))?;
         tx.commit()?;
         tracing::error!("{message}");
         Ok(())
@@ -327,21 +316,20 @@ impl Database {
         )?;
         if success {
             if let Some(p) = profile {
-                tx.execute("INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",params![PROFILE,serde_json::to_string(p)?,format_timestamp(now)])?;
+                upsert_setting(
+                    &tx,
+                    PROFILE,
+                    &serde_json::to_string(p)?,
+                    &format_timestamp(now),
+                )?;
             }
             tx.execute(
                 "UPDATE upload_incidents SET end_ms=? WHERE source=? AND end_ms IS NULL",
                 params![now.timestamp_millis(), lease.kind.source()],
             )?;
         }
-        tx.execute(
-            "INSERT INTO events(level,message,created_at) VALUES(?,?,?)",
-            params![
-                if success { "info" } else { "warn" },
-                message,
-                format_timestamp(now)
-            ],
-        )?;
+        let level = if success { "info" } else { "warn" };
+        insert_event(&tx, level, message, &format_timestamp(now))?;
         tx.commit()?;
         Ok(())
     }

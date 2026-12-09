@@ -112,25 +112,27 @@ impl Database {
         Ok(())
     }
     pub fn list_stages(&self, job_id: &str) -> Result<Vec<StageRun>> {
-        let c = self.conn();
-        let mut q=c.prepare("SELECT id,job_id,stage,status,started_at,finished_at,duration_ms,peak_rss_kib,provider,model,thinking,detail FROM stage_runs WHERE job_id=? ORDER BY id")?;
-        Ok(q.query_map([job_id], |r| {
-            Ok(StageRun {
-                id: r.get(0)?,
-                job_id: r.get(1)?,
-                stage: r.get(2)?,
-                status: r.get(3)?,
-                started_at: parse(r.get(4)?)?,
-                finished_at: parse_opt(r.get(5)?)?,
-                duration_ms: r.get(6)?,
-                peak_rss_kib: r.get(7)?,
-                provider: r.get(8)?,
-                model: r.get(9)?,
-                thinking: r.get(10)?,
-                detail: r.get(11)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?)
+        query_rows(
+            &self.conn(),
+            "SELECT id,job_id,stage,status,started_at,finished_at,duration_ms,peak_rss_kib,provider,model,thinking,detail FROM stage_runs WHERE job_id=? ORDER BY id",
+            [job_id],
+            |r| {
+                Ok(StageRun {
+                    id: r.get(0)?,
+                    job_id: r.get(1)?,
+                    stage: r.get(2)?,
+                    status: r.get(3)?,
+                    started_at: parse(r.get(4)?)?,
+                    finished_at: parse_opt(r.get(5)?)?,
+                    duration_ms: r.get(6)?,
+                    peak_rss_kib: r.get(7)?,
+                    provider: r.get(8)?,
+                    model: r.get(9)?,
+                    thinking: r.get(10)?,
+                    detail: r.get(11)?,
+                })
+            },
+        )
     }
     #[allow(clippy::too_many_arguments)]
     pub fn begin_ai_call(
@@ -200,16 +202,11 @@ impl Database {
         Ok(())
     }
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
-        self.conn().execute("INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",params![key,value,format_timestamp(Utc::now())])?;
+        upsert_setting(&self.conn(), key, value, &format_timestamp(Utc::now()))?;
         Ok(())
     }
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
-        self.conn()
-            .query_row("SELECT value FROM settings WHERE key=?", [key], |r| {
-                r.get(0)
-            })
-            .optional()
-            .map_err(Into::into)
+        Ok(setting_value(&self.conn(), key)?)
     }
     pub fn setting_deadline_due(&self, key: &str, now: DateTime<Utc>) -> Result<bool> {
         let Some(value) = self.get_setting(key)? else {
@@ -263,8 +260,6 @@ impl Database {
         Ok(())
     }
 
-    /// 清理超过保留期的审计/事件/阶段记录，防止 state.db 无限增长。
-    /// 返回 (ai_calls, events, stage_runs) 各删除的行数。
     /// 历史清理只把页放进空闲链表，文件不会变小；空闲页超过四分之一时整理一次，
     /// 让数据库和每份备份同步缩小。返回回收的字节数，其他进程占用数据库时报错留待下一轮。
     pub fn compact_if_sparse(&self) -> Result<u64> {
@@ -283,6 +278,8 @@ impl Database {
         Ok(free * size)
     }
 
+    /// 清理超过保留期的审计/事件/阶段记录，防止 state.db 无限增长。
+    /// 返回 (ai_calls, events, stage_runs) 各删除的行数。
     pub fn prune_history(&self, keep_days: i64) -> Result<(usize, usize, usize)> {
         let cutoff = format_timestamp(Utc::now() - chrono::Duration::days(keep_days));
         let now = format_timestamp(Utc::now());

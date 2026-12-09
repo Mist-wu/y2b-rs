@@ -1,6 +1,5 @@
 //! 投稿元数据：DeepSeek 生成中文标题/动态/标签，以及确定性的简介与 biliup 参数。
 use super::Pipeline;
-use super::StageGuard;
 use super::ai::{
     AI_MAX_PAYLOAD_BYTES, AI_METADATA_OUTPUT_RESERVE_TOKENS, AI_PROMPT_OVERHEAD_TOKENS,
     estimate_text_tokens,
@@ -139,18 +138,14 @@ pub(super) fn uniform_sample_indices(len: usize, count: usize) -> Vec<usize> {
 }
 
 pub(super) fn parse_publication_metadata(value: &Value) -> Result<PublicationMetadata> {
-    let title = sanitize_publication_text(
+    let text = |key: &str| {
         value
-            .get("title")
+            .get(key)
             .and_then(Value::as_str)
-            .context("DeepSeek 投稿元数据缺少字符串 title")?,
-    );
-    let dynamic = sanitize_publication_text(
-        value
-            .get("dynamic")
-            .and_then(Value::as_str)
-            .context("DeepSeek 投稿元数据缺少字符串 dynamic")?,
-    );
+            .map(sanitize_publication_text)
+            .with_context(|| format!("DeepSeek 投稿元数据缺少字符串 {key}"))
+    };
+    let (title, dynamic) = (text("title")?, text("dynamic")?);
     let raw_tags = value
         .get("tags")
         .and_then(Value::as_array)
@@ -166,16 +161,15 @@ pub(super) fn parse_publication_metadata(value: &Value) -> Result<PublicationMet
                 .context("DeepSeek 投稿元数据 tags 含非字符串项")
         })
         .collect::<Result<Vec<_>>>()?;
-    let metadata = PublicationMetadata {
+    // 注意：这里只负责解析，不做内容校验——校验统一由调用方（publish_metadata
+    // 重试循环）执行，否则校验错误会走“解析失败”分支而跳过反馈重试。
+    Ok(PublicationMetadata {
         title,
         dynamic,
         tags: sanitize_tags(&raw_tags),
         tid: BILIBILI_TID,
         raw_json: value.to_string(),
-    };
-    // 注意：这里只负责解析，不做内容校验——校验统一由调用方（publish_metadata
-    // 重试循环）执行，否则校验错误会走“解析失败”分支而跳过反馈重试。
-    Ok(metadata)
+    })
 }
 
 /// 对已落库的元数据重新跑一遍解析期的清洗，尽量把它救回可投稿状态。
@@ -257,19 +251,18 @@ pub(super) fn shorten_to_chinese_width(text: &str, max_width: usize) -> String {
     let mut shortened = String::new();
     let mut width = 0;
     for ch in text.chars() {
-        let ch_width = if ch.is_ascii() { 1 } else { 2 };
-        if width + ch_width > content_limit {
+        if width + char_width(ch) > content_limit {
             break;
         }
         shortened.push(ch);
-        width += ch_width;
+        width += char_width(ch);
     }
     let shortened = shortened.trim_end();
     if shortened.is_empty() {
         return text
             .chars()
             .next()
-            .filter(|ch| (if ch.is_ascii() { 1 } else { 2 }) <= max_width)
+            .filter(|ch| char_width(*ch) <= max_width)
             .map(String::from)
             .unwrap_or_default();
     }
@@ -279,11 +272,7 @@ pub(super) fn shorten_to_chinese_width(text: &str, max_width: usize) -> String {
 pub(super) fn validate_publication_metadata(metadata: &PublicationMetadata) -> Result<()> {
     validate_text_field("标题", &metadata.title, MAX_TITLE_WIDTH)?;
     validate_text_field("动态", &metadata.dynamic, MAX_DYNAMIC_WIDTH)?;
-    if metadata.title.contains(['#', '＃'])
-        || LINK_NEEDLES
-            .iter()
-            .any(|needle| metadata.title.to_ascii_lowercase().contains(needle))
-    {
+    if has_link_or_hashtag(&metadata.title) {
         bail!("标题含链接或话题")
     }
     if metadata.tid != BILIBILI_TID {
@@ -302,10 +291,7 @@ pub(super) fn validate_publication_metadata(metadata: &PublicationMetadata) -> R
     {
         bail!("投稿标签为空或超过 {MAX_TAG_CHARS} 字")
     }
-    if metadata.dynamic.contains(['#', '＃'])
-        || LINK_NEEDLES
-            .iter()
-            .any(|needle| metadata.dynamic.to_ascii_lowercase().contains(needle))
+    if has_link_or_hashtag(&metadata.dynamic)
         || ["关注我", "点赞", "投币", "三连", "订阅频道", "转发"]
             .iter()
             .any(|needle| metadata.dynamic.contains(needle))
@@ -328,6 +314,11 @@ pub(super) fn validate_publication_metadata(metadata: &PublicationMetadata) -> R
     Ok(())
 }
 
+fn has_link_or_hashtag(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    text.contains(['#', '＃']) || LINK_NEEDLES.iter().any(|needle| lower.contains(needle))
+}
+
 pub(super) fn validate_text_field(label: &str, text: &str, max_width: usize) -> Result<()> {
     if text.trim().is_empty() || text.chars().any(char::is_control) {
         bail!("{label}为空或含控制字符")
@@ -339,10 +330,13 @@ pub(super) fn validate_text_field(label: &str, text: &str, max_width: usize) -> 
     Ok(())
 }
 
+/// 中文/全角字符按 2 宽度、ASCII 按 1 宽度。
+fn char_width(ch: char) -> usize {
+    if ch.is_ascii() { 1 } else { 2 }
+}
+
 pub(super) fn chinese_width(text: &str) -> usize {
-    text.chars()
-        .map(|ch| if ch.is_ascii() { 1 } else { 2 })
-        .sum()
+    text.chars().map(char_width).sum()
 }
 
 pub(super) fn is_emoji(ch: char) -> bool {
@@ -516,14 +510,7 @@ impl Pipeline {
             tracing::warn!(job_id, "已保存的投稿元数据无法清洗通过校验，重新生成");
         }
         let budget = self.ai_token_budget()?;
-        let mut stage = StageGuard::start(
-            &self.db,
-            job_id,
-            "publish_metadata",
-            Some(&self.config.ai.provider),
-            Some(&self.config.ai.model),
-            Some(&self.config.ai.thinking),
-        )?;
+        let mut stage = self.ai_stage(job_id, "publish_metadata", &self.config.ai.model)?;
         let base_payload = build_publication_payload(mode, meta, cues, budget)?;
         let mut feedback: Option<String> = None;
         for attempt in 0..=PUBLICATION_FEEDBACK_RETRIES {
@@ -532,30 +519,25 @@ impl Pipeline {
                 None => base_payload.clone(),
             };
             if !publication_payload_fits(&payload, budget) {
-                return Err(stage.fail(
+                return Err(stage.fail_now(
                     anyhow::anyhow!(
                         "投稿元数据请求超过预算: estimated_tokens={}, bytes={}",
                         estimate_publication_tokens(&payload),
                         payload.to_string().len()
                     ),
-                    stage.elapsed_ms(),
                     0,
                 ));
             }
             let r = match self.call_ai(job_id, stage.id(), payload).await {
                 Ok(result) => result,
-                Err(error) => {
-                    let elapsed = stage.elapsed_ms();
-                    return Err(stage.fail(error, elapsed, 0));
-                }
+                Err(error) => return Err(stage.fail_now(error, 0)),
             };
+            let (duration_ms, peak_rss_kib) = (r.output.duration_ms, r.output.peak_rss_kib);
             let metadata = match parse_publication_metadata(&r.value) {
                 Ok(metadata) => metadata,
-                Err(error) => {
-                    return Err(stage.fail(error, r.output.duration_ms, r.output.peak_rss_kib));
-                }
+                Err(error) => return Err(stage.fail(error, duration_ms, peak_rss_kib)),
             };
-            if let Err(error) = validate_publication_metadata(&metadata) {
+            let (metadata, detail) = if let Err(error) = validate_publication_metadata(&metadata) {
                 if attempt < PUBLICATION_FEEDBACK_RETRIES {
                     feedback = Some(format!(
                         "上一轮输出被拒绝：{error}。请按原因修正（通常需要缩短标题/动态）后重新输出完整 JSON。"
@@ -568,30 +550,20 @@ impl Pipeline {
                 if let Err(repair_error) = validate_publication_metadata(&repaired) {
                     return Err(stage.fail(
                         repair_error.context(format!("AI 最终输出校验失败: {error}")),
-                        r.output.duration_ms,
-                        r.output.peak_rss_kib,
+                        duration_ms,
+                        peak_rss_kib,
                     ));
                 }
-                if let Err(error) = self.db.save_publication_metadata(job_id, &repaired) {
-                    return Err(stage.fail(error, r.output.duration_ms, r.output.peak_rss_kib));
-                }
-                stage.finish(
-                    "completed",
-                    r.output.duration_ms,
-                    r.output.peak_rss_kib,
-                    Some(&format!("{} 次 AI 尝试后由确定性清洗通过校验", attempt + 1)),
-                )?;
-                return Ok(repaired);
-            }
+                let detail = format!("{} 次 AI 尝试后由确定性清洗通过校验", attempt + 1);
+                (repaired, detail)
+            } else {
+                let detail = format!("{} 次尝试后通过校验", attempt + 1);
+                (metadata, detail)
+            };
             if let Err(error) = self.db.save_publication_metadata(job_id, &metadata) {
-                return Err(stage.fail(error, r.output.duration_ms, r.output.peak_rss_kib));
+                return Err(stage.fail(error, duration_ms, peak_rss_kib));
             }
-            stage.finish(
-                "completed",
-                r.output.duration_ms,
-                r.output.peak_rss_kib,
-                Some(&format!("{} 次尝试后通过校验", attempt + 1)),
-            )?;
+            stage.finish("completed", duration_ms, peak_rss_kib, Some(&detail))?;
             return Ok(metadata);
         }
         unreachable!("publish_metadata 重试循环必须收敛")

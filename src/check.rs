@@ -38,34 +38,20 @@ pub struct BaselineItem {
 
 /// 依赖工具清单：名称、可执行路径、版本探测参数。
 /// `run` 与 `write_baseline` 共用，保证两边检测一致。
-fn tool_checks(config: &Config) -> [(&'static str, PathBuf, Vec<&'static str>); 4] {
+fn tool_checks(config: &Config) -> [(&'static str, PathBuf, &'static str); 4] {
     [
-        (
-            "yt-dlp",
-            PathBuf::from(&config.youtube.yt_dlp),
-            vec!["--version"],
-        ),
-        (
-            "ffmpeg",
-            PathBuf::from(&config.render.ffmpeg),
-            vec!["-version"],
-        ),
-        (
-            "ffprobe",
-            PathBuf::from(&config.render.ffprobe),
-            vec!["-version"],
-        ),
+        ("yt-dlp", PathBuf::from(&config.youtube.yt_dlp), "--version"),
+        ("ffmpeg", PathBuf::from(&config.render.ffmpeg), "-version"),
+        ("ffprobe", PathBuf::from(&config.render.ffprobe), "-version"),
         (
             "biliup",
             PathBuf::from(&config.bilibili.biliup),
-            vec!["--version"],
+            "--version",
         ),
     ]
 }
 
-fn baseline_tools(
-    config: &Config,
-) -> impl Iterator<Item = (&'static str, PathBuf, Vec<&'static str>)> {
+fn baseline_tools(config: &Config) -> impl Iterator<Item = (&'static str, PathBuf, &'static str)> {
     // 保持现有基线格式：ffprobe 检查可运行性，但不记录摘要。
     tool_checks(config)
         .into_iter()
@@ -91,6 +77,21 @@ fn policy_resources(config: &Config) -> [(&'static str, &'static str, PathBuf); 
             config.ai.policy.with_file_name("brawl-stars-glossary.json"),
         ),
     ]
+}
+
+impl CheckItem {
+    fn required(name: &str, ok: bool, detail: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ok,
+            required: true,
+            detail: detail.into(),
+        }
+    }
+
+    fn failed(name: &str, detail: impl Into<String>) -> Self {
+        Self::required(name, false, detail)
+    }
 }
 
 fn baseline_check(config: &Config, baseline: &Baseline) -> CheckItem {
@@ -147,42 +148,29 @@ fn baseline_hash_matches(item: &BaselineItem, path: &Path) -> bool {
 }
 
 fn schema_check(schema: i64) -> CheckItem {
-    CheckItem {
-        name: "database schema".into(),
-        ok: schema == CURRENT_SCHEMA_VERSION,
-        required: true,
-        detail: format!("v{schema}，期望 v{CURRENT_SCHEMA_VERSION}"),
-    }
+    CheckItem::required(
+        "database schema",
+        schema == CURRENT_SCHEMA_VERSION,
+        format!("v{schema}，期望 v{CURRENT_SCHEMA_VERSION}"),
+    )
 }
 
 pub async fn run(config: &Config, db: &Database) -> Vec<CheckItem> {
     let mut out = Vec::new();
-    for (name, path, args) in tool_checks(config) {
+    for (name, path, arg) in tool_checks(config) {
         if !path.exists() {
-            out.push(CheckItem {
-                name: name.into(),
-                ok: false,
-                required: true,
-                detail: format!("未找到 {}", path.display()),
-            });
+            out.push(CheckItem::failed(
+                name,
+                format!("未找到 {}", path.display()),
+            ));
             continue;
         }
         let mut c = Command::new(&path);
-        c.args(args);
-        match run_monitored(c, Duration::from_secs(20)).await {
-            Ok(r) => out.push(CheckItem {
-                name: name.into(),
-                ok: true,
-                required: true,
-                detail: first_line(&(r.stdout + r.stderr.as_str())),
-            }),
-            Err(e) => out.push(CheckItem {
-                name: name.into(),
-                ok: false,
-                required: true,
-                detail: e.to_string(),
-            }),
-        }
+        c.arg(arg);
+        out.push(match run_monitored(c, Duration::from_secs(20)).await {
+            Ok(r) => CheckItem::required(name, true, first_line(&(r.stdout + r.stderr.as_str()))),
+            Err(e) => CheckItem::failed(name, e.to_string()),
+        });
     }
     let selected = db.download_profile().and_then(|profile| {
         let path = profile.executable(&config.youtube.yt_dlp)?;
@@ -194,21 +182,19 @@ pub async fn run(config: &Config, db: &Database) -> Vec<CheckItem> {
             .map_or_else(|| "系统默认".to_owned(), |family| format!("IPv{family}"));
         Ok(format!("{}，{}", path.display(), route))
     });
-    out.push(CheckItem {
-        name: "active downloader".into(),
-        required: true,
-        ok: selected.is_ok(),
-        detail: selected.unwrap_or_else(|e| e.to_string()),
-    });
+    out.push(CheckItem::required(
+        "active downloader",
+        selected.is_ok(),
+        selected.unwrap_or_else(|e| e.to_string()),
+    ));
     let credential = crate::pipeline::read_api_key(&config.ai.auth_file);
-    out.push(CheckItem {
-        name: "DeepSeek credential".into(),
-        ok: credential.is_ok(),
-        required: true,
-        detail: credential
+    out.push(CheckItem::required(
+        "DeepSeek credential",
+        credential.is_ok(),
+        credential
             .map(|_| "专用认证文件可读，格式有效".into())
             .unwrap_or_else(|e| e.to_string()),
-    });
+    ));
     let swap = fs::read_to_string("/proc/swaps")
         .map(|x| x.lines().count() > 1)
         .unwrap_or(false);
@@ -225,35 +211,20 @@ pub async fn run(config: &Config, db: &Database) -> Vec<CheckItem> {
     out.push(match fs2::available_space(&config.runtime.data_dir) {
         Ok(bytes) => {
             let free = bytes / (1024 * 1024 * 1024);
-            CheckItem {
-                name: "disk".into(),
-                ok: free >= config.storage.stop_free_gib,
-                required: true,
-                detail: format!("剩余 {free} GiB"),
-            }
+            let ok = free >= config.storage.stop_free_gib;
+            CheckItem::required("disk", ok, format!("剩余 {free} GiB"))
         }
-        Err(error) => CheckItem {
-            name: "disk".into(),
-            ok: false,
-            required: true,
-            detail: format!("读取磁盘空间失败: {error}"),
-        },
+        Err(error) => CheckItem::failed("disk", format!("读取磁盘空间失败: {error}")),
     });
     let integrity = db.integrity_check().unwrap_or_else(|e| e.to_string());
-    out.push(CheckItem {
-        name: "database".into(),
-        ok: integrity == "ok",
-        required: true,
-        detail: integrity,
-    });
+    out.push(CheckItem::required(
+        "database",
+        integrity == "ok",
+        integrity,
+    ));
     out.push(match db.schema_version() {
         Ok(schema) => schema_check(schema),
-        Err(error) => CheckItem {
-            name: "database schema".into(),
-            ok: false,
-            required: true,
-            detail: format!("读取版本失败: {error}"),
-        },
+        Err(error) => CheckItem::failed("database schema", format!("读取版本失败: {error}")),
     });
     for (name, p) in [
         ("YouTube cookies", config.youtube.cookies.clone()),
@@ -262,62 +233,34 @@ pub async fn run(config: &Config, db: &Database) -> Vec<CheckItem> {
     .into_iter()
     .chain(policy_resources(config).map(|(_, label, path)| (label, path)))
     {
-        out.push(CheckItem {
-            name: name.into(),
-            ok: if name == "AI system prompt" {
-                fs::read_to_string(&p).is_ok_and(|text| !text.trim().is_empty())
-            } else {
-                p.exists()
-            },
-            required: true,
-            detail: p.display().to_string(),
-        });
+        let ok = if name == "AI system prompt" {
+            fs::read_to_string(&p).is_ok_and(|text| !text.trim().is_empty())
+        } else {
+            p.exists()
+        };
+        out.push(CheckItem::required(name, ok, p.display().to_string()));
     }
     let baseline_path = config.runtime.data_dir.join("dependency-baseline.json");
-    if baseline_path.exists() {
+    out.push(if !baseline_path.exists() {
+        let detail = format!("未找到 {}", baseline_path.display());
+        CheckItem::failed("dependency baseline", detail)
+    } else {
         match fs::read(&baseline_path)
             .ok()
             .and_then(|raw| serde_json::from_slice::<Baseline>(&raw).ok())
         {
-            Some(baseline) => out.push(baseline_check(config, &baseline)),
-            None => out.push(CheckItem {
-                name: "dependency baseline".into(),
-                ok: false,
-                required: true,
-                detail: "基线 JSON 无效".into(),
-            }),
+            Some(baseline) => baseline_check(config, &baseline),
+            None => CheckItem::failed("dependency baseline", "基线 JSON 无效"),
         }
-    } else {
-        out.push(CheckItem {
-            name: "dependency baseline".into(),
-            ok: false,
-            required: true,
-            detail: format!("未找到 {}", baseline_path.display()),
-        });
-    }
+    });
     for (key, label) in [
         ("auth.youtube", "YouTube auth"),
         ("auth.bilibili", "Bilibili auth"),
     ] {
         out.push(match db.get_setting(key) {
-            Ok(Some(value)) => CheckItem {
-                name: label.into(),
-                ok: value.starts_with("ok "),
-                required: true,
-                detail: value,
-            },
-            Ok(None) => CheckItem {
-                name: label.into(),
-                ok: false,
-                required: true,
-                detail: "未检查".into(),
-            },
-            Err(error) => CheckItem {
-                name: label.into(),
-                ok: false,
-                required: true,
-                detail: format!("读取状态失败: {error}"),
-            },
+            Ok(Some(value)) => CheckItem::required(label, value.starts_with("ok "), value),
+            Ok(None) => CheckItem::failed(label, "未检查"),
+            Err(error) => CheckItem::failed(label, format!("读取状态失败: {error}")),
         });
     }
     out
@@ -344,28 +287,13 @@ pub async fn write_baseline(
                 probe.detail
             );
         }
-        items.push(BaselineItem {
-            name: name.into(),
-            path: path.display().to_string(),
-            version: probe.detail.clone(),
-            sha256: Some(hash_file(&path)?),
-        });
+        items.push(baseline_item(name, &path, &probe.detail)?);
     }
     if let Ok(path) = std::env::current_exe() {
-        items.push(BaselineItem {
-            name: "y2b".into(),
-            path: path.display().to_string(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            sha256: Some(hash_file(&path)?),
-        });
+        items.push(baseline_item("y2b", &path, env!("CARGO_PKG_VERSION"))?);
     }
     for (name, _, path) in policy_resources(config) {
-        items.push(BaselineItem {
-            name: name.into(),
-            path: path.display().to_string(),
-            version: String::new(),
-            sha256: Some(hash_file(&path)?),
-        });
+        items.push(baseline_item(name, &path, "")?);
     }
     let mut details = std::collections::BTreeMap::new();
     details.insert(
@@ -391,6 +319,14 @@ pub async fn write_baseline(
     }
     fs::write(dest, serde_json::to_vec_pretty(&b)?)?;
     Ok(b)
+}
+fn baseline_item(name: &str, path: &Path, version: &str) -> Result<BaselineItem> {
+    Ok(BaselineItem {
+        name: name.into(),
+        path: path.display().to_string(),
+        version: version.into(),
+        sha256: Some(hash_file(path)?),
+    })
 }
 fn hash_file(path: &Path) -> Result<String> {
     let mut h = Sha256::new();

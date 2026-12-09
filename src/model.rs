@@ -90,8 +90,6 @@ serde_enum_display_fromstr!(GateState);
 
 serde_enum_display_fromstr!(JobStatus);
 
-impl JobStatus {}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Channel {
     pub source_lang: Option<String>,
