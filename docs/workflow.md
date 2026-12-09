@@ -53,31 +53,3 @@ Rust 直接调用 `POST /chat/completions`，固定使用 `deepseek-flash`、关
 > `policy.json` 人工 `curated` › 动态数值 `patterns` › 当前 `active` › 历史 `legacy`
 
 `legacy` 不常驻上下文，但视频明确提到旧地图时仍使用当年的游戏内官译。被规则折叠或来源排除的模型错误存在 `omitted` 供下次重建，不参与运行时注入。JSON 内的 `audit` 字段只是词库生成时的历史模型溯源，不参与运行时模型选择。
-
-<details>
-<summary><b>词库审计脚本</b></summary>
-
-`scripts/audit_brawl_glossary.py` 从客户端镜像的 `localization/texts`、`localization/cn`、`localization/texts_patch` 及游戏逻辑 TID 引用生成术语集。完整说明句、占位模板、纯数字、一词多译、商店／通知／教程 UI 不进入强制词库；按引用行的 `Disabled` 字段区分 `active` 与 `legacy`，不靠名称或时间猜测。
-
-```bash
-# 审计模型能力
-python3 scripts/audit_brawl_glossary.py \
-  --server <server> \
-  --models deepseek-flash \
-  --output /tmp/y2b-brawl-glossary-audit.json
-
-# 合并现有校订和本轮模型错误，使用同一数据快照重建生产词库
-python3 scripts/audit_brawl_glossary.py \
-  --models '' \
-  --terms-file /tmp/y2b-brawl-glossary-audit.json \
-  --output /tmp/y2b-brawl-glossary-extract.json \
-  --production-from pi/brawl-stars-glossary.json \
-  --audit-from /tmp/y2b-brawl-glossary-audit.json \
-  --production-output pi/brawl-stars-glossary.json
-```
-
-脚本固定 `deepseek/deepseek-flash` + `thinking=off`，与生产服务一样只从服务器 `/var/lib/y2b/pi-agent/auth.json` 读取 DeepSeek 凭据，默认使用不含答案的 `pi/audit-policy.json`；`--server` 不是 `root@` 时远程命令自动加 `sudo -n`。审计模式下不加载生产词库，避免污染能力测试。支持 `--terms-file` 复用提取结果、`--resume` 断点续跑、`--shard-index/--shard-count` 分片；单词超时或失败计入错误并继续。
-
-生产词库只接受同一快照的完整审计；API 失败留下的空结果会阻止合并。`source.generated_at` 记录镜像时间，只有确认客户端版本时才设置 `--game-version`，否则版本为 `null`。人工 `policy.json` 校订保持独立。
-
-</details>

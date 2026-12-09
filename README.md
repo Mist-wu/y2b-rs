@@ -38,7 +38,7 @@
 ## 快速开始
 
 ```bash
-cargo build --release    # 需要交互界面时加 --features tui
+cargo build --release
 
 y2b init                 # 生成配置
 y2b config-check         # 校验配置
@@ -61,7 +61,6 @@ y2b watch                # 常驻运行
 y2b-rs/
 ├── src/          # Rust 主程序：发现、队列、下载、投稿、字幕、TUI
 ├── pi/           # AI 提示词、翻译策略和荒野乱斗词库
-├── scripts/      # 词库审计与性能诊断脚本（Python）
 └── deploy/       # 服务器初始化、原子发布、恢复脚本和 systemd 单元
 ```
 

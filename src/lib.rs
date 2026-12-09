@@ -9,8 +9,6 @@ pub mod pipeline;
 pub mod process;
 mod retry;
 pub mod subtitle;
-#[cfg(feature = "tui")]
-pub mod tui;
 pub mod websub;
 pub mod youtube_api;
 

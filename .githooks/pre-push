@@ -15,7 +15,6 @@ done
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-features
-python3 -m unittest discover -s scripts -p 'test_*.py'
 python3 -m unittest discover -s deploy/tests -p 'test_*.py'
 python3 -m unittest discover -s .github/workflows/tests -p 'test_*.py'
 shellcheck deploy/*.sh
