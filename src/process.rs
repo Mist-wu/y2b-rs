@@ -63,6 +63,11 @@ impl ProcessFailure {
     pub fn output(&self) -> &ProcessOutput {
         &self.output
     }
+
+    /// 进程自行退出时的退出码；被信号终止时为 `None`。
+    pub fn code(&self) -> Option<i32> {
+        self.code
+    }
 }
 
 /// 直接子进程已经退出，但 stdout 未在清理宽限期内 EOF。

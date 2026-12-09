@@ -576,7 +576,8 @@ impl Pipeline {
                             ));
                         }
                         Some(BiliupSubmissionResponse::AcceptedWithoutBvid) => {}
-                        None if failed_before_submission(&merged) => {
+                        // 被信号杀死的进程可能来不及打印投稿响应，只认自行退出。
+                        None if failure.code().is_some() && failed_before_submission(&merged) => {
                             let interrupted = BiliupRejectedError {
                                 detail: format!("biliup 分片上传中断，稿件尚未提交: {error}"),
                             };

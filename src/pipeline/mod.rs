@@ -619,7 +619,7 @@ impl Pipeline {
                 return result;
             }
             let attempt = self.db.increment_attempt(&job.id)?;
-            let rate_limited = error.to_string().contains("21566");
+            let rate_limited = error.to_string().contains("code=21566");
             if rate_limited {
                 self.defer_bilibili_submissions(self.config.bilibili.rate_limit_cooldown_seconds)?;
             }
