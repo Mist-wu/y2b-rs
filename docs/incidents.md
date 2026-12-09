@@ -21,7 +21,9 @@
 - **时间与影响。** 12 月 5 日 15:00:50 UTC 下载诊断把 yt-dlp 固定到 IPv4，六小时后（21:00:50 UTC）到期并回落到系统默认的 IPv6。12 月 6 日 00:00 至 08:16 UTC 三条任务 `D9RHB3i3-ZE`、`JrrHVNJTtWk`、`bvgCXBKUmgA` 各失败五次进入 `dead_letter`。06:45:57 UTC 每日认证探测失败并打开 `youtube` 窗口，直到 12 月 9 日 03:00:58 UTC 关闭，期间没有任何投稿。WebSub、轮询和 Bilibili 认证正常。
 - **症状与根因。** yt-dlp 报 `Video unavailable. This content isn't available.`，固定公开视频同样失败。同一参数加 `-4` 成功、加 `-6` 失败，直接请求播放页时 IPv4 返回 `LOGIN_REQUIRED`、IPv6 返回 `UNPLAYABLE`。官方 yt-dlp 2026.12.06 结果相同，与下载器版本无关。三条失败间隔数小时，凑不齐“15 分钟内两个频道”的诊断阈值；认证窗口打开后不再领取准备任务，地址族对比因此没有再触发，窗口复查也始终走默认路由。
 - **修复。** 先在维护锁内把 `download.profile` 固定为 IPv4（至 12 月 16 日），下一次五分钟复查通过并自动关窗，主服务未重启。随后发布代码修复：认证探测失败时对比地址族，固定到期前自动复查续期（规则见上节）。修改前的数据库备份为 `/var/lib/y2b/backups/repair/state-before-ipv4-pin-20261209T025723Z.db`。
+- **验证。** release `afb617c65b6b` 于 12 月 9 日 03:11:43 UTC 上线。把固定期限临时缩短到 20 分钟后，03:16:52 UTC 的维护复查确认系统默认路由仍被拒绝，并自动把 IPv4 续到 09:16:52 UTC。
 - **积压处置。** 按默认规则，窗口内发布的视频不补发。三条 `dead_letter` 发生在窗口打开之前，保留原状态，未重试。
+- **附带处置。** 11 月 30 日至 12 月 5 日有五条 `upload_uncertain` 任务（`j0A5aMaUJmc`、`bGZ2hnSLSsE`、`SMN2U89sxAY`、`CMT6RG-9UJ8`、`duX0QvgJzGo`）因分片上传中断而挂起，并阻塞部署的空闲检查。`jobs reconcile-upload` 确认创作中心没有同名稿件。按明确要求不补发：在维护锁内把对应 attempt 记为 `failed`、任务改为 `paused`，这一步未另做备份。
 
 ## 2026-11-30 · 封面转换阻断投稿
 
