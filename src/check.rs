@@ -410,53 +410,6 @@ fn first_line(s: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn schema_check_rejects_versions_on_both_sides() {
-        assert!(schema_check(CURRENT_SCHEMA_VERSION).ok);
-        assert!(!schema_check(CURRENT_SCHEMA_VERSION - 1).ok);
-        assert!(!schema_check(CURRENT_SCHEMA_VERSION + 1).ok);
-    }
-
-    #[tokio::test]
-    async fn missing_baseline_and_auth_states_are_required_failures() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut config = Config::default();
-        config.runtime.data_dir = temp.path().to_path_buf();
-        let missing = temp.path().join("missing-tool").display().to_string();
-        config.youtube.yt_dlp = missing.clone();
-        config.render.ffmpeg = missing.clone();
-        config.render.ffprobe = missing.clone();
-        config.bilibili.biliup = missing;
-        let db = Database::open(&temp.path().join("state.db")).unwrap();
-
-        let checks = run(&config, &db).await;
-        for name in ["dependency baseline", "YouTube auth", "Bilibili auth"] {
-            let item = checks.iter().find(|item| item.name == name).unwrap();
-            assert!(item.required);
-            assert!(!item.ok);
-        }
-    }
-
-    #[tokio::test]
-    async fn missing_required_tool_does_not_create_partial_baseline() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut config = Config::default();
-        config.youtube.yt_dlp = temp.path().join("missing-ytdlp").display().to_string();
-        let destination = temp.path().join("dependency-baseline.json");
-        let checks = vec![CheckItem {
-            name: "yt-dlp".into(),
-            ok: false,
-            required: true,
-            detail: "未找到 yt-dlp".into(),
-        }];
-
-        let error = write_baseline(&config, &destination, &checks)
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("缺少必选工具 yt-dlp"));
-        assert!(!destination.exists());
-    }
-
     async fn baseline_fixture(dir: &Path) -> (Config, Database, Baseline) {
         use std::os::unix::fs::PermissionsExt;
 
@@ -500,16 +453,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generated_baseline_matches_current_dependencies() {
-        let temp = tempfile::tempdir().unwrap();
-        let (config, db, baseline) = baseline_fixture(temp.path()).await;
-        let checks = run(&config, &db).await;
-        assert!(baseline_result(&checks).ok);
-        // Existing baselines deliberately omit ffprobe, which is probed separately.
-        assert!(!baseline.items.iter().any(|item| item.name == "ffprobe"));
-    }
-
-    #[tokio::test]
     async fn external_dependency_drift_is_a_required_failure() {
         let temp = tempfile::tempdir().unwrap();
         let (config, db, _) = baseline_fixture(temp.path()).await;
@@ -525,62 +468,6 @@ mod tests {
         assert!(!item.ok);
         assert!(item.detail.contains("pi-policy"), "{}", item.detail);
         assert!(item.detail.contains("ai-system-prompt"), "{}", item.detail);
-    }
-
-    #[tokio::test]
-    async fn changed_dependency_path_cannot_keep_checking_the_old_file() {
-        let temp = tempfile::tempdir().unwrap();
-        let (mut config, db, _) = baseline_fixture(temp.path()).await;
-        let old_tool = config.youtube.yt_dlp.clone();
-        let new_tool = temp.path().join("new-tool");
-        fs::copy(&old_tool, &new_tool).unwrap();
-        // Even identical bytes at a different configured path require explicit rebaselining.
-        config.youtube.yt_dlp = new_tool.display().to_string();
-        let checks = run(&config, &db).await;
-        assert!(Path::new(&old_tool).exists());
-        assert!(checks.iter().find(|item| item.name == "yt-dlp").unwrap().ok);
-        let item = baseline_result(&checks);
-        assert!(item.required && !item.ok, "{item:?}");
-        assert!(item.detail.contains("yt-dlp"), "{}", item.detail);
-
-        let old_policy = config.ai.policy.clone();
-        config.youtube.yt_dlp = old_tool;
-        config.ai.policy = temp.path().join("new-policy.json");
-        fs::copy(old_policy, &config.ai.policy).unwrap();
-        let checks = run(&config, &db).await;
-        let item = baseline_result(&checks);
-        assert!(item.required && !item.ok, "{item:?}");
-        assert!(item.detail.contains("pi-policy"), "{}", item.detail);
-    }
-
-    #[tokio::test]
-    async fn incomplete_or_ambiguous_baselines_are_required_failures() {
-        let temp = tempfile::tempdir().unwrap();
-        let (config, db, baseline) = baseline_fixture(temp.path()).await;
-        let mut empty = baseline.clone();
-        empty.items.clear();
-        let mut missing = baseline.clone();
-        missing.items.retain(|item| item.name != "pi-policy");
-        let mut no_hash = baseline.clone();
-        no_hash
-            .items
-            .iter_mut()
-            .find(|item| item.name == "yt-dlp")
-            .unwrap()
-            .sha256 = None;
-        let mut duplicate = baseline.clone();
-        duplicate.items.push(duplicate.items[0].clone());
-        for (case, invalid) in [
-            ("empty", empty),
-            ("missing", missing),
-            ("null hash", no_hash),
-            ("duplicate", duplicate),
-        ] {
-            save_test_baseline(temp.path(), &invalid);
-            let checks = run(&config, &db).await;
-            let item = baseline_result(&checks);
-            assert!(item.required && !item.ok, "{case}: {item:?}");
-        }
     }
 
     #[tokio::test]

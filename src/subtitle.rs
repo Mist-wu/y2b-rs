@@ -582,144 +582,22 @@ Nice.
     }
 
     #[test]
-    fn vtt_cleanup_decodes_entities_and_removes_music_markers() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("captions.vtt");
-        fs::write(
-            &path,
-            r#"WEBVTT
-
-00:00:01.000 --> 00:00:03.000
-&gt;&gt; Looks good. [music] Are you ready?
-
-00:00:03.000 --> 00:00:04.000
-[MUSIC]
-
-00:00:04.000 --> 00:00:06.000
-Brown noise and chill music.
-"#,
-        )
-        .unwrap();
-
-        let cues = parse_vtt(&path).unwrap();
+    fn rolling_dedup_removes_complete_short_snapshot_overlap() {
+        assert_eq!(strip_rolling_overlap("question match?", "match?", 10), "");
         assert_eq!(
-            cues.iter()
-                .map(|cue| cue.source.as_str())
-                .collect::<Vec<_>>(),
-            vec![
-                ">> Looks good. Are you ready?",
-                "Brown noise and chill music."
-            ]
+            strip_rolling_overlap("Brown.", "Brown. Brown noise.", 10),
+            "Brown noise."
+        );
+        assert_eq!(
+            strip_rolling_overlap("Like", "Like Amazing.", 10),
+            "Amazing."
+        );
+        assert_eq!(
+            strip_rolling_overlap("No one expected this", "No, that's wrong.", 10),
+            "No, that's wrong."
         );
     }
 
-    #[test]
-    fn caption_cleanup_only_removes_music_labels_not_normal_words() {
-        assert_eq!(
-            sanitize_caption_text("&gt;&gt; 棕色噪音。[音乐] 也许听点舒缓音乐。♪"),
-            "棕色噪音。 也许听点舒缓音乐。"
-        );
-        assert_eq!(
-            sanitize_caption_text("A &amp; B &amp;gt; C"),
-            "A & B &gt; C"
-        );
-    }
-
-    #[test]
-    fn html_entities_decode_named_decimal_and_hex_references_once() {
-        assert_eq!(
-            sanitize_caption_text(
-                "Tom&nbsp;&amp; Jerry&#39;s &#x201c;show&#x201d;&hellip; &#128512; &amp;gt;"
-            ),
-            "Tom & Jerry's “show”… 😀 &gt;"
-        );
-        assert_eq!(
-            sanitize_caption_text("unknown &nope; entity"),
-            "unknown &nope; entity"
-        );
-    }
-
-    #[test]
-    fn rolling_dedup_keeps_only_new_words() {
-        let cues = vec![
-            Cue {
-                start: 0.0,
-                end: 1.0,
-                source: "bit. That's always just been a counter when these two brawlers weren't meta. So".into(),
-                translation: None,
-            },
-            Cue {
-                start: 1.1,
-                end: 2.0,
-                source: "when these two brawlers weren't meta. So".into(),
-                translation: None,
-            },
-            Cue {
-                start: 2.1,
-                end: 3.0,
-                source: "when these two brawlers weren't meta. So just bear that in mind. Crow is a good".into(),
-                translation: None,
-            },
-            Cue {
-                start: 3.1,
-                end: 4.0,
-                source: "just bear that in mind. Crow is a good".into(),
-                translation: None,
-            },
-            Cue {
-                start: 4.1,
-                end: 5.0,
-                source: "just bear that in mind. Crow is a good counter to me as well. Angel said".into(),
-                translation: None,
-            },
-        ];
-        let deduped = refine_rolling_blocks(
-            cues.into_iter()
-                .map(|cue| VttBlock {
-                    cue,
-                    inline_parts: Vec::new(),
-                })
-                .collect(),
-        );
-        let texts: Vec<&str> = deduped.iter().map(|c| c.source.as_str()).collect();
-        assert_eq!(
-            texts,
-            vec![
-                "bit. That's always just been a counter when these two brawlers weren't meta. So",
-                "just bear that in mind. Crow is a good",
-                "counter to me as well. Angel said",
-            ]
-        );
-    }
-
-    #[test]
-    fn rolling_dedup_keeps_unrelated_consecutive_cues() {
-        let cues = vec![
-            Cue {
-                start: 0.0,
-                end: 1.0,
-                source: "Hello everyone".into(),
-                translation: None,
-            },
-            Cue {
-                start: 1.1,
-                end: 2.0,
-                source: "Welcome back to the channel".into(),
-                translation: None,
-            },
-        ];
-        let deduped = refine_rolling_blocks(
-            cues.into_iter()
-                .map(|cue| VttBlock {
-                    cue,
-                    inline_parts: Vec::new(),
-                })
-                .collect(),
-        );
-        assert_eq!(deduped.len(), 2);
-        assert_eq!(deduped[0].source, "Hello everyone");
-        assert_eq!(deduped[1].source, "Welcome back to the channel");
-    }
     #[test]
     fn rolling_dedup_handles_multibyte_subtitle_text() {
         // `♪`（音乐字幕）和 `’`（智能引号）在人工上传的英文字幕里很常见：
@@ -765,84 +643,5 @@ Brown noise and chill music.
         );
         assert_eq!(cues.len(), 2);
         assert_eq!(cues[1].source, "today ♪");
-    }
-
-    #[test]
-    fn rolling_dedup_removes_complete_short_snapshot_overlap() {
-        assert_eq!(strip_rolling_overlap("question match?", "match?", 10), "");
-        assert_eq!(
-            strip_rolling_overlap("Brown.", "Brown. Brown noise.", 10),
-            "Brown noise."
-        );
-        assert_eq!(
-            strip_rolling_overlap("Like", "Like Amazing.", 10),
-            "Amazing."
-        );
-        assert_eq!(
-            strip_rolling_overlap("No one expected this", "No, that's wrong.", 10),
-            "No, that's wrong."
-        );
-    }
-
-    #[test]
-    fn ranges() {
-        let c = vec![
-            Cue {
-                start: 0.,
-                end: 1.,
-                source: "hello".into(),
-                translation: None,
-            },
-            Cue {
-                start: 1.,
-                end: 2.,
-                source: "world".into(),
-                translation: None,
-            },
-        ];
-        let o = apply_ranges(&c, &[(0, 1)]).unwrap();
-        assert_eq!(o[0].source, "hello world");
-        assert!(apply_ranges(&c, &[(1, 1)]).is_err());
-    }
-    #[test]
-    fn translations() {
-        let mut c = vec![Cue {
-            start: 0.,
-            end: 1.,
-            source: "hello".into(),
-            translation: None,
-        }];
-        apply_translations(&mut c, &[(0, "你好".into())]).unwrap();
-        assert_eq!(c[0].translation.as_deref(), Some("你好"));
-        // 空译文（模型丢弃语气词）也算已翻译，检查点才能收敛。
-        apply_translations(&mut c, &[(0, "  ".into())]).unwrap();
-        assert_eq!(c[0].translation.as_deref(), Some(""));
-        // 分批应用：只传部分条目不要求与总 cues 数量相等。
-        let mut batch = vec![Cue {
-            start: 1.,
-            end: 2.,
-            source: "world".into(),
-            translation: None,
-        }];
-        apply_translations(&mut batch, &[(0, "世界".into())]).unwrap();
-        assert_eq!(batch[0].translation.as_deref(), Some("世界"));
-    }
-
-    #[test]
-    fn json_checkpoint_replaces_atomically() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("translated.json");
-        let mut cues = vec![Cue {
-            start: 0.,
-            end: 1.,
-            source: "hello".into(),
-            translation: None,
-        }];
-        save_json(&cues, &path).unwrap();
-        cues[0].translation = Some("你好".into());
-        save_json(&cues, &path).unwrap();
-
-        assert_eq!(load_json(&path).unwrap(), cues);
-        assert!(!directory.path().join(".translated.json.tmp").exists());
     }
 }

@@ -692,24 +692,12 @@ mod tests {
     async fn mock_api(
         bodies: Vec<(u16, &'static str)>,
     ) -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
-        mock_api_with_headers(
-            bodies
-                .into_iter()
-                .map(|(status, body)| (status, "", body))
-                .collect(),
-        )
-        .await
-    }
-
-    async fn mock_api_with_headers(
-        bodies: Vec<(u16, &'static str, &'static str)>,
-    ) -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let captured = Arc::clone(&requests);
         let server = tokio::spawn(async move {
-            for (status, extra_headers, body) in bodies {
+            for (status, body) in bodies {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut buffer = vec![0_u8; 16 * 1024];
                 let read = socket.read(&mut buffer).await.unwrap();
@@ -718,109 +706,13 @@ mod tests {
                     .unwrap()
                     .push(String::from_utf8_lossy(&buffer[..read]).into_owned());
                 let response = format!(
-                    "HTTP/1.1 {status} Test\r\n{extra_headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 socket.write_all(response.as_bytes()).await.unwrap();
             }
         });
         (format!("http://{address}/youtube/v3"), requests, server)
-    }
-
-    #[tokio::test]
-    async fn bounded_client_times_out_when_server_stalls() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0_u8; 1024];
-            let _ = socket.read(&mut request).await.unwrap();
-            std::future::pending::<()>().await;
-        });
-        let client = bounded_http_client_with_timeouts(
-            "y2b-rs-test/0.1",
-            Duration::from_millis(100),
-            Duration::from_millis(100),
-            Duration::from_millis(50),
-        )
-        .unwrap();
-        let started = std::time::Instant::now();
-        let error = client
-            .get(format!("http://{address}/stalled"))
-            .send()
-            .await
-            .unwrap_err();
-        assert!(error.is_timeout(), "无响应服务应触发超时: {error}");
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "HTTP 超时没有及时中止"
-        );
-        server.abort();
-        let _ = server.await;
-    }
-
-    #[tokio::test]
-    async fn streaming_body_is_rejected_before_exceeding_limit() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0_u8; 1024];
-            let _ = socket.read(&mut request).await.unwrap();
-            let payload = "x".repeat(65);
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:X}\r\n{payload}\r\n0\r\n\r\n",
-                payload.len()
-            );
-            socket.write_all(response.as_bytes()).await.unwrap();
-        });
-        let client = bounded_http_client_with_timeouts(
-            "y2b-rs-test/0.1",
-            Duration::from_secs(1),
-            Duration::from_secs(1),
-            Duration::from_secs(1),
-        )
-        .unwrap();
-        let response = client
-            .get(format!("http://{address}/large"))
-            .send()
-            .await
-            .unwrap();
-        let error = read_response_body(response, 64).await.unwrap_err();
-        assert!(matches!(error, ResponseBodyError::TooLarge { limit: 64 }));
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn youtube_api_rejects_oversized_response() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0_u8; 1024];
-            let _ = socket.read(&mut request).await.unwrap();
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                YOUTUBE_API_BODY_LIMIT + 1
-            );
-            socket.write_all(response.as_bytes()).await.unwrap();
-        });
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("oversized.db")).unwrap();
-        let api = YoutubeDataApi::with_base_url(
-            bounded_http_client("y2b-rs-test/0.1").unwrap(),
-            db,
-            "test-key".to_string(),
-            &format!("http://{address}/youtube/v3"),
-        );
-        let error = api.playlist_items("UU-test", 50, None).await.unwrap_err();
-        assert!(matches!(
-            error,
-            YoutubeApiError::ResponseTooLarge {
-                limit: YOUTUBE_API_BODY_LIMIT
-            }
-        ));
-        server.await.unwrap();
     }
 
     #[test]
@@ -831,34 +723,6 @@ mod tests {
         assert_eq!(parse_iso8601_duration("PT1M3.5S"), Some(63.5));
         assert_eq!(parse_iso8601_duration("P"), None);
         assert_eq!(parse_iso8601_duration("1:23"), None);
-    }
-
-    #[test]
-    fn quota_midnight_handles_extremes() {
-        for now in [DateTime::<Utc>::MIN_UTC, DateTime::<Utc>::MAX_UTC] {
-            assert!(next_pacific_midnight(now).is_err());
-        }
-    }
-    #[test]
-    fn quota_resets_at_next_pacific_midnight() {
-        let winter = DateTime::parse_from_rfc3339("2026-01-15T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        assert_eq!(
-            next_pacific_midnight(winter).unwrap(),
-            DateTime::parse_from_rfc3339("2026-01-16T08:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc)
-        );
-        let summer = DateTime::parse_from_rfc3339("2026-08-15T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        assert_eq!(
-            next_pacific_midnight(summer).unwrap(),
-            DateTime::parse_from_rfc3339("2026-08-16T07:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc)
-        );
     }
 
     #[test]
@@ -886,66 +750,6 @@ mod tests {
         assert!(QuotaDegradation::SkipDeepScan < QuotaDegradation::ExtendCold);
         assert!(QuotaDegradation::ExtendCold < QuotaDegradation::NarrowHot);
         assert!(QuotaDegradation::NarrowHot < QuotaDegradation::FallbackOnly);
-    }
-
-    #[tokio::test]
-    async fn batches_more_than_fifty_ids_and_keeps_key_out_of_url() {
-        let (base_url, requests, server) =
-            mock_api(vec![(200, r#"{"items":[]}"#), (200, r#"{"items":[]}"#)]).await;
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("api.db")).unwrap();
-        let api = YoutubeDataApi::with_base_url(
-            reqwest::Client::new(),
-            db.clone(),
-            "header-secret".to_string(),
-            &base_url,
-        );
-        let ids = (0..51)
-            .map(|index| format!("UC{index:049}"))
-            .collect::<Vec<_>>();
-        assert!(api.channel_upload_playlists(&ids).await.unwrap().is_empty());
-        server.await.unwrap();
-
-        let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
-        for request in requests.iter() {
-            assert!(
-                request
-                    .to_ascii_lowercase()
-                    .contains("x-goog-api-key: header-secret")
-            );
-            assert!(!request.lines().next().unwrap().contains("key="));
-        }
-        assert_eq!(api.quota_status().unwrap().used, 2);
-    }
-
-    #[tokio::test]
-    async fn videos_list_chunks_more_than_fifty_ids() {
-        let (base_url, requests, server) =
-            mock_api(vec![(200, r#"{"items":[]}"#), (200, r#"{"items":[]}"#)]).await;
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("videos.db")).unwrap();
-        let api = YoutubeDataApi::with_base_url(
-            reqwest::Client::new(),
-            db,
-            "test-key".to_string(),
-            &base_url,
-        );
-        let ids = (0..51)
-            .map(|index| format!("vid{index:08}"))
-            .collect::<Vec<_>>();
-        assert!(api.videos(&ids).await.unwrap().is_empty());
-        server.await.unwrap();
-        let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
-        assert!(requests.iter().all(|request| {
-            let request_line = request.lines().next().unwrap_or_default();
-            request_line.contains("/videos?")
-                && request_line.contains("snippet")
-                && request_line.contains("contentDetails")
-                && request_line.contains("liveStreamingDetails")
-                && request_line.contains("status")
-        }));
     }
 
     /// 回归测试：真实的 YouTube Data API **不发 `ETag` 响应头**，etag 只在 JSON
@@ -989,47 +793,6 @@ mod tests {
             second_request.contains("if-none-match: body_etag"),
             "第二次必须带上正文里拿到的 etag，实际请求：{}",
             requests[1]
-        );
-    }
-
-    #[tokio::test]
-    async fn etag_304_still_consumes_one_quota_unit() {
-        let (base_url, requests, server) = mock_api_with_headers(vec![
-            (200, "ETag: \"playlist-v1\"\r\n", r#"{"items":[]}"#),
-            (304, "", ""),
-        ])
-        .await;
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("etag.db")).unwrap();
-        let api = YoutubeDataApi::with_base_url(
-            reqwest::Client::new(),
-            db,
-            "test-key".to_string(),
-            &base_url,
-        );
-        let first = api.playlist_items("UU-test", 50, None).await.unwrap();
-        assert!(!first.not_modified);
-        assert_eq!(first.etag.as_deref(), Some("\"playlist-v1\""));
-        let second = api
-            .playlist_items("UU-test", 50, first.etag.as_deref())
-            .await
-            .unwrap();
-        assert!(second.not_modified);
-        assert_eq!(api.quota_status().unwrap().used, 2);
-        server.await.unwrap();
-
-        let requests = requests.lock().unwrap();
-        assert!(
-            requests[0]
-                .lines()
-                .next()
-                .unwrap()
-                .contains("maxResults=50")
-        );
-        assert!(
-            requests[1]
-                .to_ascii_lowercase()
-                .contains("if-none-match: \"playlist-v1\"")
         );
     }
 

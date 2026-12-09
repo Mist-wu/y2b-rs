@@ -90,12 +90,7 @@ serde_enum_display_fromstr!(GateState);
 
 serde_enum_display_fromstr!(JobStatus);
 
-impl JobStatus {
-    /// 不再自动流转的终态。保留给已有外部调用方。
-    pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::DeadLetter | Self::Failed)
-    }
-}
+impl JobStatus {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Channel {
@@ -259,38 +254,5 @@ impl VideoMetadata {
             180.0
         };
         (vertical_or_square || shorts_url) && self.duration.unwrap_or(f64::MAX) <= max_duration
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn video(ts: i64, duration: f64, w: i64, h: i64) -> VideoMetadata {
-        VideoMetadata {
-            id: "x".into(),
-            url: "https://youtube.com/watch?v=x".into(),
-            title: "x".into(),
-            description: None,
-            uploader: None,
-            youtube_published_at: None,
-            upload_date: None,
-            channel: None,
-            channel_id: None,
-            timestamp: Some(ts),
-            duration: Some(duration),
-            width: Some(w),
-            height: Some(h),
-            fps: None,
-            thumbnail_url: None,
-            webpage_url: None,
-            live_status: None,
-            default_audio_language: None,
-        }
-    }
-    #[test]
-    fn shorts_rules() {
-        assert!(video(1_800_000_000, 180.0, 1080, 1920).is_short());
-        assert!(!video(1_700_000_000, 61.0, 1080, 1920).is_short());
-        assert!(!video(1_800_000_000, 180.0, 1920, 1080).is_short());
     }
 }

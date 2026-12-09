@@ -368,26 +368,6 @@ impl Database {
         Ok(())
     }
 
-    /// 安全暂停尚未发生不可逆投稿副作用的任务。
-    ///
-    /// 准备中的任务会同时撤销领取租约；旧 worker 的后续 CAS 写入会失败，心跳也
-    /// 会尽快取消其 future。`uploading` 和所有已投稿状态必须拒绝，不能用暂停伪装
-    /// 成一个可直接重试的状态。
-    pub fn pause_job(&self, id: &str) -> Result<()> {
-        let changed = self.conn().execute(
-            "UPDATE jobs SET status='paused',error='用户暂停',retry_at=NULL,claim_kind=NULL,claim_owner=NULL,claim_expires_at=NULL,updated_at=? \
-             WHERE id=? AND status IN ('queued','retry_wait','inspecting','processing','ready_to_upload','upload_retry_wait')",
-            params![format_timestamp(Utc::now()), id],
-        )?;
-        if changed == 1 {
-            return Ok(());
-        }
-        let current = self
-            .get_job(id)?
-            .with_context(|| format!("任务不存在: {id}"))?;
-        anyhow::bail!("任务 {id} 当前状态 {} 不允许暂停", current.status)
-    }
-
     /// 原子检查全局投稿窗口、创建 attempt 并领取任务。
     ///
     /// `live_once` 与普通调度器都通过 SQLite 的写事务串行化：要么旁路先写入
@@ -748,20 +728,6 @@ impl Database {
         value
             .map(|json| serde_json::from_str(&json).map_err(Into::into))
             .transpose()
-    }
-    pub fn queue_prepared_upload(&self, id: &str, upload: &PreparedUpload) -> Result<()> {
-        let changed = self.conn().execute(
-            "UPDATE jobs SET prepared_upload_json=?,status='ready_to_upload',error=NULL,updated_at=? \
-             WHERE id=? AND status IN ('queued','retry_wait','inspecting','processing','failed','dead_letter')",
-            params![serde_json::to_string(upload)?, format_timestamp(Utc::now()), id],
-        )?;
-        if changed == 0 {
-            let current = self
-                .get_job(id)?
-                .with_context(|| format!("任务不存在: {id}"))?;
-            anyhow::bail!("任务 {id} 当前状态 {} 不允许写入待上传计划", current.status)
-        }
-        Ok(())
     }
 
     pub fn queue_claimed_prepared_upload(&self, id: &str, upload: &PreparedUpload) -> Result<()> {

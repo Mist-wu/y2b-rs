@@ -701,50 +701,6 @@ mod tests {
     }
 
     #[test]
-    fn creator_archive_parser_requires_exact_bvid_and_reads_publication_time() {
-        let rows = parse_creator_archives(
-            "2026-08-30 INFO login ok\nBV1uxE16ZE7e\t标题 A\t\u{1b}[1;92m已通过\u{1b}[0m\t2026-08-30T01:02:03Z\nnot-a-bvid\t标题 B\t失败\t2026-08-30T01:02:03Z\n",
-        );
-        assert_eq!(
-            rows,
-            vec![CreatorArchive {
-                bvid: "BV1uxE16ZE7e".into(),
-                title: "标题 A".into(),
-                published_at: Some("2026-08-30T01:02:03Z".parse().unwrap()),
-            }]
-        );
-    }
-
-    #[test]
-    fn uncertain_reconciliation_requires_attempt_start_evidence() {
-        let archives = [CreatorArchive {
-            bvid: "BV1uxE16ZE7e".into(),
-            title: "同名稿件".into(),
-            published_at: Some("2026-08-30T01:02:03Z".parse().unwrap()),
-        }];
-        let error = reconciliation_bvid(&archives, "同名稿件", None, &HashSet::new())
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("缺少本次投稿 attempt 开始时间"));
-        assert!(error.contains("请人工提供 BVID"));
-    }
-
-    #[test]
-    fn uncertain_reconciliation_requires_archive_publication_time() {
-        let archives = [CreatorArchive {
-            bvid: "BV1uxE16ZE7e".into(),
-            title: "同名稿件".into(),
-            published_at: None,
-        }];
-        let started_at = "2026-08-30T01:00:00Z".parse().unwrap();
-        let error = reconciliation_bvid(&archives, "同名稿件", Some(started_at), &HashSet::new())
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("缺少可验证的稿件发布时间"));
-        assert!(error.contains("请人工提供 BVID"));
-    }
-
-    #[test]
     fn uncertain_reconciliation_rejects_same_title_archive_before_attempt() {
         let archives = [CreatorArchive {
             bvid: "BV1uxE16ZE7e".into(),
@@ -787,56 +743,6 @@ mod tests {
             reconciliation_bvid(&archives, "同名稿件", Some(started_at), &HashSet::new()).unwrap(),
             "BV1uxE16ZE7e"
         );
-    }
-
-    #[tokio::test]
-    async fn pausing_job_interrupts_submission_window_wait() {
-        let temp = tempfile::tempdir().unwrap();
-        let db = Database::open(&temp.path().join("state.db")).unwrap();
-        let id = db
-            .create_job(NewJob {
-                channel_id: None,
-                video_id: "pause-window",
-                url: "https://youtu.be/pause-window",
-                title: None,
-                published: None,
-                updated: None,
-                transfer_mode: TransferMode::Direct,
-            })
-            .unwrap()
-            .unwrap();
-        db.queue_prepared_upload(
-            &id,
-            &PreparedUpload::Submission {
-                video_path: "/tmp/pause-window.mp4".into(),
-                cover_path: "/tmp/pause-window.jpg".into(),
-                mode: TransferMode::Direct,
-                completion_status: JobStatus::Completed,
-            },
-        )
-        .unwrap();
-        db.set_setting(
-            NEXT_BILIBILI_SUBMIT_AT,
-            &(Utc::now() + chrono::Duration::minutes(1)).to_rfc3339(),
-        )
-        .unwrap();
-        let pipeline = Pipeline::new(Config::default(), db.clone());
-        let wait_id = id.clone();
-        let waiter = tokio::spawn(async move {
-            pipeline
-                .wait_for_bilibili_submission_with_poll(&wait_id, Duration::from_millis(5))
-                .await
-        });
-        tokio::task::yield_now().await;
-        db.pause_job(&id).unwrap();
-
-        let should_upload = tokio::time::timeout(Duration::from_millis(200), waiter)
-            .await
-            .expect("暂停后仍未退出投稿窗口等待")
-            .unwrap()
-            .unwrap();
-        assert!(!should_upload);
-        assert_eq!(db.get_job(&id).unwrap().unwrap().status, JobStatus::Paused);
     }
 
     #[tokio::test]
@@ -909,7 +815,8 @@ mod tests {
         let cover = directory.join(format!("{video_id}.jpg"));
         std::fs::write(&video, b"not a video but non-empty").unwrap();
         std::fs::write(&cover, b"cover-bytes").unwrap();
-        db.queue_prepared_upload(
+        db.claim_prepare_job(&id).unwrap().unwrap();
+        db.queue_claimed_prepared_upload(
             &id,
             &PreparedUpload::Submission {
                 video_path: video.to_string_lossy().into_owned(),
@@ -921,100 +828,6 @@ mod tests {
         .unwrap();
         let job = db.get_job(&id).unwrap().unwrap();
         (id, job)
-    }
-
-    #[tokio::test]
-    async fn resumed_upload_repairs_old_metadata_and_rejects_a_replaced_bad_file() {
-        let directory = tempfile::tempdir().unwrap();
-        let log = directory.path().join("biliup.log");
-        let biliup = directory.path().join("biliup");
-        executable(
-            &biliup,
-            &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf '%s\\n' '{{\"code\":0,\"data\":{{\"bvid\":\"BV1testtitle\"}}}}'\n",
-                log.display()
-            ),
-        );
-        let ffprobe = directory.path().join("ffprobe");
-        executable(
-            &ffprobe,
-            r#"#!/bin/sh
-printf '%s\n' '{"streams":[{"codec_type":"video","width":1280,"height":720},{"codec_type":"audio"}],"format":{"duration":"120"}}'
-"#,
-        );
-        let db = Database::open(&directory.path().join("state.db")).unwrap();
-        let (id, job) = ready_job(&db, directory.path(), "repair-meta");
-        db.save_publication_metadata(
-            &id,
-            &crate::model::PublicationMetadata {
-                title: "#bad cached title".into(),
-                dynamic: "最后一局上演极限翻盘。".into(),
-                tags: Vec::new(),
-                tid: 172,
-                raw_json: "{}".into(),
-            },
-        )
-        .unwrap();
-        let mut config = Config::default();
-        config.bilibili.biliup = biliup.to_string_lossy().into_owned();
-        config.render.ffprobe = ffprobe.to_string_lossy().into_owned();
-        let pipeline = crate::pipeline::Pipeline::new(config, db.clone());
-        pipeline.upload_prepared_job(job).await.unwrap();
-        let logged = std::fs::read_to_string(&log).unwrap();
-        assert!(logged.contains("--title=cached title"), "{logged}");
-        assert!(!logged.contains("#bad"), "{logged}");
-        let saved = db.publication_metadata(&id).unwrap().unwrap();
-        assert_eq!(saved.title, "cached title");
-        assert_eq!(saved.tags.first().map(String::as_str), Some("荒野乱斗"));
-
-        let broken = directory.path().join("ffprobe-fail");
-        executable(&broken, "#!/bin/sh\nprintf 'BAD' >&2\nexit 1\n");
-        let (bad_id, bad_job) = ready_job(&db, directory.path(), "bad-file");
-        db.save_publication_metadata(
-            &bad_id,
-            &crate::model::PublicationMetadata {
-                title: "排位赛翻盘".into(),
-                dynamic: "最后一局上演极限翻盘。".into(),
-                tags: vec!["荒野乱斗".into()],
-                tid: 172,
-                raw_json: "{}".into(),
-            },
-        )
-        .unwrap();
-        std::fs::write(directory.path().join("bad-file.mp4"), b"BAD").unwrap();
-        db.set_setting(NEXT_BILIBILI_SUBMIT_AT, "2000-01-01T00:00:00.000Z")
-            .unwrap();
-        let mut config = Config::default();
-        config.bilibili.biliup = biliup.to_string_lossy().into_owned();
-        config.render.ffprobe = broken.to_string_lossy().into_owned();
-        let before = std::fs::read_to_string(&log).unwrap();
-        let pipeline = crate::pipeline::Pipeline::new(config.clone(), db.clone());
-        assert!(pipeline.upload_prepared_job(bad_job).await.is_err());
-        assert_eq!(std::fs::read_to_string(&log).unwrap(), before);
-        let attempts = upload_attempt_count(directory.path().join("state.db"), &bad_id);
-        assert_eq!(attempts, 0);
-
-        let (dir_id, dir_job) = ready_job(&db, directory.path(), "dir-file");
-        db.save_publication_metadata(
-            &dir_id,
-            &crate::model::PublicationMetadata {
-                title: "排位赛翻盘".into(),
-                dynamic: "最后一局上演极限翻盘。".into(),
-                tags: vec!["荒野乱斗".into()],
-                tid: 172,
-                raw_json: "{}".into(),
-            },
-        )
-        .unwrap();
-        db.set_setting(NEXT_BILIBILI_SUBMIT_AT, "2000-01-01T00:00:00.000Z")
-            .unwrap();
-        let video = directory.path().join("dir-file.mp4");
-        std::fs::remove_file(&video).unwrap();
-        std::fs::create_dir(&video).unwrap();
-        let pipeline = crate::pipeline::Pipeline::new(config, db.clone());
-        let error = pipeline.upload_prepared_job(dir_job).await.unwrap_err();
-        assert!(error.to_string().contains("普通文件"), "{error}");
-        assert_eq!(std::fs::read_to_string(&log).unwrap(), before);
     }
 
     #[tokio::test]

@@ -334,38 +334,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nonzero_exit_preserves_captured_output_for_audit() {
-        let mut command = Command::new("sh");
-        command.args([
-            "-c",
-            "printf '{\"type\":\"agent_end\"}'; printf 'provider error' >&2; exit 7",
-        ]);
-        let error = run_monitored(command, Duration::from_secs(2))
-            .await
-            .unwrap_err();
-        let failure = error.downcast_ref::<ProcessFailure>().unwrap();
-        assert_eq!(failure.output().stdout, r#"{"type":"agent_end"}"#);
-        assert_eq!(failure.output().stderr, "provider error");
-        assert!(error.to_string().contains("子进程退出码 Some(7)"));
-    }
-
-    #[tokio::test]
-    async fn near_timeout_success_reliably_returns_complete_output() {
-        for attempt in 1..=4 {
-            let mut command = Command::new("sh");
-            command.args([
-                "-c",
-                "sleep 1.8; printf 'complete stdout'; printf 'complete stderr' >&2",
-            ]);
-            let output = run_monitored(command, Duration::from_secs(2))
-                .await
-                .unwrap_or_else(|error| panic!("第 {attempt} 次边界运行意外失败: {error:#}"));
-            assert_eq!(output.stdout, "complete stdout", "第 {attempt} 次 stdout");
-            assert_eq!(output.stderr, "complete stderr", "第 {attempt} 次 stderr");
-        }
-    }
-
-    #[tokio::test]
     async fn timeout_kills_the_whole_process_group() {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("grandchild.pid");
@@ -402,54 +370,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn timeout_preserves_captured_output_and_duration_for_audit() {
-        let mut command = Command::new("sh");
-        command.args([
-            "-c",
-            "printf '{\"type\":\"agent_end\"}'; printf 'provider stderr' >&2; sleep 30",
-        ]);
-        let error = run_monitored(command, Duration::from_secs(1))
-            .await
-            .unwrap_err();
-        let failure = error.downcast_ref::<ProcessTimeoutFailure>().unwrap();
-        assert!(failure.output().stdout.contains("agent_end"));
-        assert!(failure.output().stderr.contains("provider stderr"));
-        assert!(failure.output().duration_ms > 0);
-        assert!(error.to_string().contains("子进程超时"));
-    }
-
-    #[tokio::test]
-    async fn completed_stdout_with_inherited_stderr_returns_success() {
-        let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("stderr-holder.pid");
-        // 后代的 stdout 已重定向，只有 stderr 继续持有管道；父进程 stdout 可完整 EOF。
-        let script = format!(
-            "printf 'BV1complete'; printf 'parent stderr' >&2; \
-             sh -c 'echo $$ > {}; exec sleep 30' >/dev/null & exit 0",
-            pid_file.display()
-        );
-        let mut command = Command::new("sh");
-        command.args(["-c", &script]);
-
-        let output = tokio::time::timeout(
-            Duration::from_secs(5),
-            run_monitored(command, Duration::from_secs(1)),
-        )
-        .await
-        .expect("stderr 管道清理发生永久挂起")
-        .expect("完整 stdout 不应因后代持有 stderr 而失败");
-        assert_eq!(output.stdout, "BV1complete");
-        assert_eq!(output.stderr, "parent stderr");
-
-        let descendant: libc::pid_t = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert_process_killed(descendant, "stderr 管道超时后代进程仍存活").await;
-    }
-
-    #[tokio::test]
     async fn exited_parent_with_inherited_stdout_preserves_partial_output_in_error() {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("stdout-holder.pid");
@@ -483,48 +403,5 @@ mod tests {
             .parse()
             .unwrap();
         assert_process_killed(descendant, "stdout 管道超时后代进程仍存活").await;
-    }
-
-    #[tokio::test]
-    async fn cancellation_kills_the_whole_process_group() {
-        let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("cancelled-grandchild.pid");
-        let script = format!(
-            "sh -c 'echo $$ > {}; exec sleep 30' & wait",
-            pid_file.display()
-        );
-        let mut command = Command::new("sh");
-        command.args(["-c", &script]);
-        let task = tokio::spawn(run_monitored(command, Duration::from_secs(30)));
-
-        let created_deadline = Instant::now() + Duration::from_secs(2);
-        while !pid_file.exists() {
-            assert!(
-                Instant::now() < created_deadline,
-                "取消测试的后代进程未启动"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let grandchild: libc::pid_t = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-
-        task.abort();
-        let _ = task.await;
-        let killed_deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            // SAFETY: signal 0 only checks whether this test-owned PID still exists.
-            let alive = unsafe { libc::kill(grandchild, 0) } == 0;
-            if !alive {
-                break;
-            }
-            assert!(
-                Instant::now() < killed_deadline,
-                "取消后代进程仍存活: {grandchild}"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
     }
 }

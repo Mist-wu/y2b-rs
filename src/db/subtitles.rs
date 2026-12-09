@@ -1,44 +1,6 @@
 use super::{rows::format_timestamp, *};
 
 impl Database {
-    /// 投稿成功后把任务交给 CC 字幕队列：`delay_seconds` 之后才允许领取，
-    /// 因为 B站稿件刚上传时查询 bvid 会短暂返回 -404。
-    pub fn queue_pending_subtitle(&self, id: &str, delay_seconds: i64) -> Result<()> {
-        let now = Utc::now();
-        let retry_at = now + chrono::Duration::seconds(delay_seconds);
-        let changed = self.conn().execute(
-            "UPDATE jobs SET status=?,subtitle_attempt=0,subtitle_retry_at=?,claim_kind=NULL,claim_owner=NULL,claim_expires_at=NULL,updated_at=? WHERE id=?",
-            params![
-                JobStatus::UploadedOriginalPendingSubtitle.to_string(),
-                format_timestamp(retry_at),
-                format_timestamp(now),
-                id
-            ],
-        )?;
-        if changed == 0 {
-            anyhow::bail!("任务不存在: {id}")
-        }
-        Ok(())
-    }
-
-    /// 取一条到期且未耗尽重试的待补字幕任务。
-    ///
-    /// `subtitle_retry_at IS NULL` 是 v8 之前就停在待补状态的旧行，视为立即到期。
-    pub fn next_pending_subtitle_job(&self, max_attempts: i64) -> Result<Option<Job>> {
-        let now = format_timestamp(Utc::now());
-        self.job_opt(
-            &format!(
-                "SELECT {JOB_COLUMNS} FROM jobs WHERE status='uploaded_original_pending_subtitle' \
-                 AND bvid IS NOT NULL AND bvid<>'' AND subtitle_attempt<? \
-                 AND (subtitle_retry_at IS NULL OR subtitle_retry_at<=?) \
-                 AND (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at<=?) \
-                 AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE singleton=1 AND expires_at>?) \
-                 ORDER BY discovered_at LIMIT 1"
-            ),
-            params![max_attempts, &now, &now, &now],
-        )
-    }
-
     /// 原子领取下一条到期的 CC 字幕任务。状态保持 pending，领取权由租约区分。
     pub fn claim_next_pending_subtitle_job(&self, max_attempts: i64) -> Result<Option<Job>> {
         self.claim_next_pending_subtitle_job_at(max_attempts, Utc::now())
@@ -276,22 +238,6 @@ impl Database {
         Ok(())
     }
 
-    /// CC 补交失败：计数加一并推迟 `delay_seconds` 后才允许再次领取。
-    /// 退避策略由调用方决定（不同失败原因该等的时间不同）。
-    pub fn defer_pending_subtitle(&self, id: &str, error: &str, delay_seconds: i64) -> Result<()> {
-        let now = Utc::now();
-        self.conn().execute(
-            "UPDATE jobs SET subtitle_attempt=subtitle_attempt+1,subtitle_retry_at=?,error=?,updated_at=? WHERE id=?",
-            params![
-                format_timestamp(now + chrono::Duration::seconds(delay_seconds)),
-                error,
-                format_timestamp(now),
-                id
-            ],
-        )?;
-        Ok(())
-    }
-
     pub fn defer_claimed_pending_subtitle(
         &self,
         id: &str,
@@ -314,16 +260,6 @@ impl Database {
         if changed != 1 {
             anyhow::bail!("任务 {id} 的字幕领取权已丢失")
         }
-        Ok(())
-    }
-
-    /// 明确不可能自动成功（例如根本没有翻译素材）时直接耗尽重试，
-    /// 任务留在待补状态供 `y2b subtitle add/--all` 手动处理。
-    pub fn exhaust_pending_subtitle(&self, id: &str, max_attempts: i64, error: &str) -> Result<()> {
-        self.conn().execute(
-            "UPDATE jobs SET subtitle_attempt=?,subtitle_retry_at=NULL,error=?,updated_at=? WHERE id=?",
-            params![max_attempts, error, format_timestamp(Utc::now()), id],
-        )?;
         Ok(())
     }
 

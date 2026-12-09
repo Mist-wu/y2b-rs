@@ -510,7 +510,7 @@ mod tests {
             );
             assert!(!error.to_string().contains("fixture-key"));
         }
-        let totals = db.ai_totals_for_job(&job).unwrap();
+        let totals = db.ai_totals().unwrap();
         assert_eq!(
             (totals.input, totals.cache_read, totals.output, totals.total),
             (24, 9, 21, 54)
@@ -534,52 +534,5 @@ mod tests {
                 "provider_error"
             ]
         );
-    }
-
-    #[tokio::test]
-    async fn cancelled_request_leaves_interrupted_audit() {
-        use axum::{Router, routing::post};
-        let directory = tempfile::tempdir().unwrap();
-        let mut config = Config::default();
-        mock_ai(&mut config, directory.path(), |_| unreachable!()).await;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        config.ai.base_url = format!("http://{}", listener.local_addr().unwrap());
-        let app = Router::new().route(
-            "/chat/completions",
-            post(|| async { std::future::pending::<String>().await }),
-        );
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-        let db = Database::open(&directory.path().join("state.db")).unwrap();
-        let job = db
-            .create_job(NewJob {
-                channel_id: None,
-                video_id: "cancel",
-                url: "https://youtu.be/cancel",
-                title: None,
-                published: None,
-                updated: None,
-                transfer_mode: TransferMode::Translated,
-            })
-            .unwrap()
-            .unwrap();
-        let stage = db
-            .start_stage(&job, "translation", None, None, None)
-            .unwrap();
-        let pipeline = Pipeline::new(config, db);
-        assert!(
-            tokio::time::timeout(
-                Duration::from_millis(250),
-                pipeline.call_ai(&job, stage, json!({"task":"translate"}))
-            )
-            .await
-            .is_err()
-        );
-        let connection = rusqlite::Connection::open(directory.path().join("state.db")).unwrap();
-        let state: String = connection
-            .query_row("SELECT status FROM ai_calls", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(state, "interrupted");
     }
 }

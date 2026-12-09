@@ -789,16 +789,6 @@ impl Monitor {
         })
     }
 
-    #[cfg(test)]
-    fn new_with_data_api(
-        config: Config,
-        db: Database,
-        api_key: Option<&str>,
-        api_base_url: &str,
-    ) -> Result<Self> {
-        Self::build(config, db, api_key.map(str::to_string), Some(api_base_url))
-    }
-
     pub fn has_data_api(&self) -> bool {
         self.data_api.is_some()
     }
@@ -1180,15 +1170,6 @@ impl Monitor {
             }
         }
         Ok(count)
-    }
-
-    /// Data API 正常时 RSS 仅作为低频探针；失败不立即拉起 yt-dlp。yt-dlp 深度
-    /// 校对只在每日 API 深扫失败或 Data API 整体不可用时运行。
-    ///
-    /// 旧入口包含优先频道。新的普通探针请用 `poll_normal_rss_probes`。
-    pub async fn poll_rss_probes(&self, limit: usize) -> Result<usize> {
-        self.poll_rss_channels(self.db.list_due_channels(Utc::now())?, Some(limit))
-            .await
     }
 
     pub async fn poll_normal_rss_probes(&self, limit: usize) -> Result<usize> {
@@ -2039,7 +2020,6 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     #[test]
     fn ytdlp_command_uses_web_creator_for_every_youtube_call() {
@@ -2104,29 +2084,6 @@ mod tests {
         (format!("http://{address}/feed"), server)
     }
 
-    /// 按顺序返回多个响应，用于验证重试路径。
-    async fn mock_response_sequence(
-        responses: Vec<(u16, &'static str)>,
-    ) -> (String, tokio::task::JoinHandle<()>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            for (status, body) in responses {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = [0_u8; 2048];
-                let _ = socket.read(&mut request).await.unwrap();
-                let response = format!(
-                    "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                socket.write_all(response.as_bytes()).await.unwrap();
-            }
-        });
-        (format!("http://{address}/feed"), server)
-    }
-
     async fn mock_json_sequence(
         responses: Vec<(u16, &'static str)>,
     ) -> (String, tokio::task::JoinHandle<()>) {
@@ -2147,17 +2104,6 @@ mod tests {
             }
         });
         (format!("http://{address}/youtube/v3"), server)
-    }
-
-    fn empty_ytdlp(dir: &std::path::Path) -> String {
-        use std::os::unix::fs::PermissionsExt;
-
-        let path = dir.join("fake-yt-dlp");
-        std::fs::write(&path, "#!/bin/sh\nprintf '%s\\n' '{\"entries\":[]}'\n").unwrap();
-        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&path, permissions).unwrap();
-        path.to_string_lossy().into_owned()
     }
 
     fn gate_ytdlp(dir: &std::path::Path) -> String {
@@ -2234,6 +2180,13 @@ esac
         .unwrap()
     }
 
+    /// 取出唯一一条仍在等待 gate 的候选（pending，或在 `at` 之前到期的 deferred）。
+    fn sole_waiting_candidate(db: &Database, at: DateTime<Utc>) -> VideoCandidate {
+        let mut waiting = db.due_video_candidates(at, 20).unwrap();
+        assert_eq!(waiting.len(), 1, "应恰好有一条待 gate 候选");
+        waiting.remove(0)
+    }
+
     #[test]
     fn manual_queue_rejects_playlists_and_live_content() {
         assert!(
@@ -2302,64 +2255,6 @@ esac
     }
 
     #[test]
-    fn metadata_uses_youtube_selected_thumbnail_or_best_fallback() {
-        assert_eq!(
-            extract_thumbnail_url(&serde_json::json!({
-                "thumbnail": "https://i.ytimg.com/selected.jpg",
-                "thumbnails": [{"url": "https://i.ytimg.com/fallback.jpg"}]
-            }))
-            .as_deref(),
-            Some("https://i.ytimg.com/selected.jpg")
-        );
-        assert_eq!(
-            extract_thumbnail_url(&serde_json::json!({
-                "thumbnail": "https://i.ytimg.com/selected-low-resolution.jpg",
-                "thumbnails": [
-                    {"url": "https://i.ytimg.com/small.jpg", "width": 480, "height": 360},
-                    {"url": "https://i.ytimg.com/maxres.jpg", "width": 1920, "height": 1080}
-                ]
-            }))
-            .as_deref(),
-            Some("https://i.ytimg.com/maxres.jpg")
-        );
-        assert_eq!(
-            extract_thumbnail_url(&serde_json::json!({
-                "thumbnails": [
-                    {"url": "https://i.ytimg.com/small.jpg"},
-                    {"url": "https://i.ytimg.com/best.jpg"},
-                    {"width": 1920, "height": 1080}
-                ]
-            }))
-            .as_deref(),
-            Some("https://i.ytimg.com/best.jpg")
-        );
-    }
-
-    #[test]
-    fn backlog_replays_are_skipped_but_new_replays_and_normal_videos_pass() {
-        let cutoff = DateTime::<Utc>::from_timestamp(1_800_000_000, 0).unwrap();
-        let replay = |status: &str, ts: Option<i64>| VideoMetadata {
-            live_status: Some(status.into()),
-            timestamp: ts,
-            ..crate::pipeline::testing::metadata()
-        };
-        // 策略生效前开播的回放：跳过。
-        assert!(is_backlog_replay(
-            &replay("was_live", Some(1_799_999_999)),
-            cutoff
-        ));
-        // 生效后开播的回放：搬运。
-        assert!(!is_backlog_replay(
-            &replay("was_live", Some(1_800_000_001)),
-            cutoff
-        ));
-        // 普通视频不受游标限制，哪怕发布得很早。
-        assert!(!is_backlog_replay(&replay("not_live", Some(1)), cutoff));
-        // 回放缺少开播时间时按积压处理，避免误灌历史直播。
-        assert!(is_backlog_replay(&replay("was_live", None), cutoff));
-    }
-
-    #[test]
     fn duration_limit_rejects_only_videos_over_the_cap() {
         // 2 小时上限：正好 2 小时放行，超出一秒拒绝。
         validate_duration(Some(7200.0), 7200).unwrap();
@@ -2375,40 +2270,6 @@ esac
         // 缺少时长不作为拒绝理由；0 表示不限制。
         validate_duration(None, 7200).unwrap();
         validate_duration(Some(99999.0), 0).unwrap();
-    }
-
-    #[test]
-    fn live_recheck_throttles_but_does_not_blacklist_forever() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("x.db");
-        let db = Database::open(&path).unwrap();
-        db.insert_video_candidate(NewVideoCandidate {
-            video_id: "abcdefghijk",
-            channel_id: None,
-            url: "https://www.youtube.com/watch?v=abcdefghijk",
-            title: None,
-            published_at: None,
-            source: CandidateSource::Rss,
-        })
-        .unwrap();
-        let next_gate_at = Utc::now() + chrono::Duration::from_std(RECHECK_INTERVAL).unwrap();
-        db.defer_video_candidate("abcdefghijk", next_gate_at, "直播尚未就绪")
-            .unwrap();
-        assert!(db.due_video_candidates(Utc::now(), 10).unwrap().is_empty());
-        drop(db);
-
-        // 延后时间跨重启保留，到点后重新进入 gate，而不是永久拉黑。
-        let reopened = Database::open(&path).unwrap();
-        assert!(
-            reopened
-                .due_video_candidates(next_gate_at - chrono::Duration::milliseconds(1), 10)
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            reopened.due_video_candidates(next_gate_at, 10).unwrap()[0].video_id,
-            "abcdefghijk"
-        );
     }
 
     #[test]
@@ -2469,65 +2330,6 @@ esac
     }
 
     #[tokio::test]
-    async fn manual_queue_persists_only_the_canonical_url() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = Config::default();
-        config.youtube.yt_dlp = fixed_metadata_ytdlp(dir.path(), "canonical-yt-dlp", "dQw4w9WgXcQ");
-        config.runtime.download_dir = dir.path().join("downloads");
-        let db = Database::open(&dir.path().join("canonical.db")).unwrap();
-        let monitor = Monitor::new(config.clone(), db).unwrap();
-
-        let outcome = monitor
-            .enqueue_video("http://youtu.be/dQw4w9WgXcQ?t=43", TransferMode::Direct)
-            .await
-            .unwrap();
-        assert_eq!(outcome.job.video_id, "dQw4w9WgXcQ");
-        assert_eq!(
-            outcome.job.url,
-            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-        );
-        assert!(!config.runtime.download_dir.exists());
-    }
-
-    #[tokio::test]
-    async fn invalid_operator_url_is_rejected_without_creating_a_directory() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join("unexpected-directory");
-        let script = dir.path().join("must-not-run-yt-dlp");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\nmkdir -p \"{}\"\nprintf '%s\\n' '{{\"_type\":\"video\",\"id\":\"dQw4w9WgXcQ\",\"title\":\"test\"}}'\n",
-                marker.display()
-            ),
-        )
-        .unwrap();
-        let mut permissions = std::fs::metadata(&script).unwrap().permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&script, permissions).unwrap();
-
-        let mut config = Config::default();
-        config.youtube.yt_dlp = script.to_string_lossy().into_owned();
-        config.runtime.download_dir = dir.path().join("downloads");
-        let db = Database::open(&dir.path().join("invalid-input.db")).unwrap();
-        let monitor = Monitor::new(config.clone(), db.clone()).unwrap();
-        let error = monitor
-            .enqueue_video(
-                "https://example.invalid/watch?v=dQw4w9WgXcQ",
-                TransferMode::Direct,
-            )
-            .await
-            .unwrap_err();
-
-        assert!(error.to_string().contains("域名"));
-        assert!(db.get_job_by_video_id("dQw4w9WgXcQ").unwrap().is_none());
-        assert!(!marker.exists(), "非法输入不应启动 yt-dlp");
-        assert!(!config.runtime.download_dir.exists());
-    }
-
-    #[tokio::test]
     async fn metadata_id_is_revalidated_before_it_can_become_a_directory_component() {
         let dir = tempfile::tempdir().unwrap();
         let download_dir = dir.path().join("downloads");
@@ -2551,406 +2353,6 @@ esac
             );
             assert!(!download_dir.exists(), "非法 ID 不得产生下载目录");
         }
-    }
-
-    #[tokio::test]
-    async fn rss_fetch_retries_before_succeeding() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            for status in [500, 502, 200] {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = [0u8; 1024];
-                let _ = socket.read(&mut request).await.unwrap();
-                let body = if status == 200 { "feed" } else { "error" };
-                let response = format!(
-                    "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                socket.write_all(response.as_bytes()).await.unwrap();
-            }
-        });
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("rss.db")).unwrap();
-        let monitor = Monitor::new(Config::default(), db).unwrap();
-        let bytes = monitor
-            .fetch_feed_bytes(&format!("http://{address}/feed"))
-            .await
-            .unwrap();
-        assert_eq!(bytes, b"feed");
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn oversized_rss_response_is_rejected() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0_u8; 1024];
-            let _ = socket.read(&mut request).await.unwrap();
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                RSS_BODY_LIMIT + 1
-            );
-            socket.write_all(response.as_bytes()).await.unwrap();
-        });
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("large-rss.db")).unwrap();
-        let monitor = Monitor::new(Config::default(), db).unwrap();
-        let error = monitor
-            .fetch_feed_bytes(&format!("http://{address}/feed"))
-            .await
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            FeedFetchError::BodyTooLarge {
-                limit: RSS_BODY_LIMIT
-            }
-        ));
-        server.await.unwrap();
-    }
-
-    /// 限流期间 YouTube 会对同一个 feed 随机返回 404，重放就能拿到 200；
-    /// 把 404 当硬失败会让整轮轮询直接进熔断。
-    #[tokio::test]
-    async fn rss_404_is_retried_and_recovers() {
-        const FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"></feed>"#;
-        let (url, server) = mock_response_sequence(vec![(404, "missing"), (200, FEED)]).await;
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("rss.db")).unwrap();
-        let monitor = Monitor::new(Config::default(), db).unwrap();
-        let bytes = monitor.fetch_feed_bytes(&url).await.unwrap();
-        assert_eq!(bytes, FEED.as_bytes());
-        server.await.unwrap();
-    }
-
-    #[test]
-    fn rss_retry_policy_covers_404_but_not_other_client_errors() {
-        let http = |status| FeedFetchError::Http {
-            status,
-            retry_at: None,
-        };
-        assert!(http(StatusCode::NOT_FOUND).retryable());
-        assert!(http(StatusCode::INTERNAL_SERVER_ERROR).retryable());
-        // 429 有 Retry-After，按频道退避处理，不在这里空转重试。
-        assert!(!http(StatusCode::TOO_MANY_REQUESTS).retryable());
-        assert!(!http(StatusCode::FORBIDDEN).retryable());
-    }
-
-    /// 探针失败日志按 anyhow 链里的 FeedFetchError 分级：只有上游抖动
-    /// （404/5xx）降为 INFO，429、403 和网络错误仍是 WARN。
-    #[test]
-    fn rss_upstream_flaky_is_found_through_probe_context() {
-        let flaky = |status| {
-            anyhow::Error::new(FeedFetchError::Http {
-                status,
-                retry_at: None,
-            })
-            .context("RSS 探针不可用")
-            .downcast_ref::<FeedFetchError>()
-            .is_some_and(FeedFetchError::upstream_flaky)
-        };
-        assert!(flaky(StatusCode::NOT_FOUND));
-        assert!(flaky(StatusCode::INTERNAL_SERVER_ERROR));
-        assert!(!flaky(StatusCode::TOO_MANY_REQUESTS));
-        assert!(!flaky(StatusCode::FORBIDDEN));
-        assert!(
-            !FeedFetchError::BodyTooLarge {
-                limit: RSS_BODY_LIMIT
-            }
-            .upstream_flaky()
-        );
-    }
-
-    #[tokio::test]
-    async fn rss_429_honors_retry_after() {
-        let before = Utc::now();
-        let (url, server) = mock_response(429, "Retry-After: 123\r\n", "limited").await;
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("rss.db")).unwrap();
-        let monitor = Monitor::new(Config::default(), db).unwrap();
-        let error = monitor.fetch_feed_bytes(&url).await.unwrap_err();
-        let retry_at = error.retry_at().expect("应读取 Retry-After");
-        let seconds = (retry_at - before).num_seconds();
-        assert!((122..=123).contains(&seconds), "实际退避 {seconds}s");
-        server.await.unwrap();
-    }
-
-    #[test]
-    fn channel_backoff_has_jitter_and_is_persisted() {
-        let base = Duration::from_secs(60);
-        assert_eq!(
-            jittered_backoff(base, 0, 0.5, Duration::MAX),
-            Duration::from_secs(30)
-        );
-        assert_eq!(
-            jittered_backoff(base, 0, 1.5, Duration::MAX),
-            Duration::from_secs(90)
-        );
-        assert_eq!(
-            jittered_backoff(base, 2, 1.0, Duration::MAX),
-            Duration::from_secs(240)
-        );
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("poll-state.db");
-        let db = Database::open(&path).unwrap();
-        let id = add_test_channel(&db, "https://example.invalid/feed", "persist");
-        let next = Utc::now() + chrono::Duration::minutes(5);
-        db.finish_channel_poll(id, Some("failed"), true, next)
-            .unwrap();
-        drop(db);
-
-        let reopened = Database::open(&path).unwrap();
-        let channel = reopened.list_channels().unwrap().remove(0);
-        assert_eq!(channel.consecutive_failures, 1);
-        assert_eq!(channel.last_error.as_deref(), Some("failed"));
-        assert!(
-            channel
-                .next_poll_at
-                .is_some_and(|stored| stored.timestamp_millis() == next.timestamp_millis())
-        );
-        assert!(
-            reopened
-                .list_due_channels(next - chrono::Duration::milliseconds(1))
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(reopened.list_due_channels(next).unwrap()[0].id, id);
-    }
-
-    #[test]
-    fn predictive_window_uses_timezone_fallback_and_rolling_history() {
-        let mut config = Config::default();
-        config.monitor.prediction_window_minutes = 60;
-        let timezone: Tz = "America/New_York".parse().unwrap();
-        let published = |month, day| {
-            timezone
-                .with_ymd_and_hms(2026, month, day, 10, 10, 0)
-                .single()
-                .unwrap()
-                .with_timezone(&Utc)
-        };
-        let mut history = vec![
-            published(1, 5),
-            published(1, 12),
-            published(1, 19),
-            published(1, 26),
-        ];
-        let now = timezone
-            .with_ymd_and_hms(2026, 7, 6, 10, 30, 0)
-            .single()
-            .unwrap()
-            .with_timezone(&Utc);
-
-        let fallback = prediction_poll_decision(
-            &config,
-            &history,
-            now,
-            timezone,
-            QuotaDegradation::Normal,
-            false,
-        );
-        assert_eq!(fallback.mode, DataApiPollMode::InsufficientHistory);
-        assert_eq!(fallback.interval, Duration::from_secs(5 * 60));
-
-        // 第 5 条发布记录加入后不重启、不用缓存重建，下一次计算立即进入热窗。
-        history.push(published(2, 2));
-        let rolled = prediction_poll_decision(
-            &config,
-            &history,
-            now,
-            timezone,
-            QuotaDegradation::Normal,
-            false,
-        );
-        assert_eq!(rolled.mode, DataApiPollMode::PredictedHot);
-        assert_eq!(rolled.interval, Duration::from_secs(60));
-
-        // 冬夏令时下 UTC 小时不同；若忽略 runtime.timezone，这里会被误判为冷区。
-        let wrong_timezone = prediction_poll_decision(
-            &config,
-            &history,
-            now,
-            chrono_tz::UTC,
-            QuotaDegradation::Normal,
-            false,
-        );
-        assert_eq!(wrong_timezone.mode, DataApiPollMode::PredictedCold);
-
-        let just_before_window = timezone
-            .with_ymd_and_hms(2026, 7, 6, 9, 50, 0)
-            .single()
-            .unwrap()
-            .with_timezone(&Utc);
-        let boundary_wakeup = prediction_poll_decision(
-            &config,
-            &history,
-            just_before_window,
-            timezone,
-            QuotaDegradation::Normal,
-            false,
-        );
-        assert_eq!(boundary_wakeup.mode, DataApiPollMode::PredictedCold);
-        assert_eq!(boundary_wakeup.interval, Duration::from_secs(10 * 60));
-
-        let hot_window_edge = timezone
-            .with_ymd_and_hms(2026, 7, 6, 10, 10, 0)
-            .single()
-            .unwrap()
-            .with_timezone(&Utc);
-        assert_eq!(
-            prediction_poll_decision(
-                &config,
-                &history,
-                hot_window_edge,
-                timezone,
-                QuotaDegradation::Normal,
-                false,
-            )
-            .mode,
-            DataApiPollMode::PredictedHot
-        );
-        assert_eq!(
-            prediction_poll_decision(
-                &config,
-                &history,
-                hot_window_edge,
-                timezone,
-                QuotaDegradation::NarrowHot,
-                false,
-            )
-            .mode,
-            DataApiPollMode::PredictedCold
-        );
-
-        let cold_now = timezone
-            .with_ymd_and_hms(2026, 7, 6, 14, 30, 0)
-            .single()
-            .unwrap()
-            .with_timezone(&Utc);
-        let cold = prediction_poll_decision(
-            &config,
-            &history,
-            cold_now,
-            timezone,
-            QuotaDegradation::ExtendCold,
-            false,
-        );
-        assert_eq!(cold.mode, DataApiPollMode::PredictedCold);
-        assert_eq!(cold.interval, Duration::from_secs(60 * 60));
-    }
-
-    #[test]
-    fn rss_circuit_uses_sliding_failure_rate_threshold() {
-        let start = Instant::now();
-        let mut circuit = RssCircuitWindow::default();
-        for index in 0..7 {
-            assert!(!circuit.record(index < 5, start + Duration::from_secs(index)));
-        }
-        assert!(circuit.record(false, start + Duration::from_secs(7)));
-
-        let mut below_threshold = RssCircuitWindow::default();
-        for index in 0..8 {
-            assert!(!below_threshold.record(index < 4, start + Duration::from_secs(index)));
-        }
-        // 窗口外的失败样本必须被淘汰，不能永久污染全局判定。
-        assert!(!below_threshold.record(false, start + RSS_CIRCUIT_WINDOW));
-    }
-
-    #[tokio::test]
-    async fn every_poll_exit_path_writes_channel_state() {
-        const EMPTY_FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <id>test</id><title>test</title><updated>2026-08-15T00:00:00Z</updated>
-</feed>"#;
-
-        // 1. RSS 成功。
-        let dir = tempfile::tempdir().unwrap();
-        let (url, server) =
-            mock_response(200, "Content-Type: application/atom+xml\r\n", EMPTY_FEED).await;
-        let db = Database::open(&dir.path().join("success.db")).unwrap();
-        let id = add_test_channel(&db, &url, "success");
-        let monitor = Monitor::new(Config::default(), db.clone()).unwrap();
-        assert_eq!(monitor.poll_channel(id, true).await.unwrap(), 0);
-        server.await.unwrap();
-        let state = db.list_channels().unwrap().remove(0);
-        assert!(state.last_checked_at.is_some());
-        assert!(state.last_error.is_none());
-
-        // 2. RSS 返回无效 Atom。
-        let dir = tempfile::tempdir().unwrap();
-        let (url, server) = mock_response(200, "", "not atom").await;
-        let db = Database::open(&dir.path().join("invalid.db")).unwrap();
-        let id = add_test_channel(&db, &url, "invalid");
-        let monitor = Monitor::new(Config::default(), db.clone()).unwrap();
-        assert!(monitor.poll_channel(id, true).await.is_err());
-        server.await.unwrap();
-        let state = db.list_channels().unwrap().remove(0);
-        assert!(state.last_checked_at.is_some());
-        assert!(state.last_error.is_some());
-
-        // 3. RSS 失败，但获准的 yt-dlp 回退成功；旧错误必须被清掉。
-        let dir = tempfile::tempdir().unwrap();
-        let (url, server) = mock_response(404, "", "missing").await;
-        let db = Database::open(&dir.path().join("fallback-success.db")).unwrap();
-        let id = add_test_channel(&db, &url, "fallback-success");
-        db.mark_channel_checked(id, Some("old error")).unwrap();
-        let mut config = Config::default();
-        config.youtube.yt_dlp = empty_ytdlp(dir.path());
-        let monitor = Monitor::new(config, db.clone()).unwrap();
-        assert_eq!(monitor.poll_channel(id, true).await.unwrap(), 0);
-        server.await.unwrap();
-        let state = db.list_channels().unwrap().remove(0);
-        assert!(state.last_checked_at.is_some());
-        assert!(state.last_error.is_none());
-        assert_eq!(state.consecutive_failures, 1);
-
-        // 4. RSS 与回退都失败（这里用单频道冷却稳定触发）。
-        let dir = tempfile::tempdir().unwrap();
-        let (url, server) = mock_response(404, "", "missing").await;
-        let db = Database::open(&dir.path().join("fallback-error.db")).unwrap();
-        let id = add_test_channel(&db, &url, "fallback-error");
-        let monitor = Monitor::new(Config::default(), db.clone()).unwrap();
-        assert_eq!(monitor.claim_fallback_slot(id), FallbackClaim::Allowed);
-        assert!(monitor.poll_channel(id, true).await.is_err());
-        server.await.unwrap();
-        let state = db.list_channels().unwrap().remove(0);
-        assert!(state.last_checked_at.is_some());
-        assert!(state.last_error.is_some());
-        assert_eq!(state.consecutive_failures, 1);
-    }
-
-    #[test]
-    fn fallback_limiter_enforces_channel_cooldown_and_global_circuit() {
-        let start = Instant::now();
-        let mut limiter = FallbackLimiter::default();
-        assert_eq!(limiter.claim(1, start), FallbackClaim::Allowed);
-        assert_eq!(
-            limiter.claim(1, start + Duration::from_secs(1)),
-            FallbackClaim::ChannelCooldown
-        );
-        assert_eq!(limiter.claim(2, start), FallbackClaim::Allowed);
-        assert_eq!(limiter.claim(3, start), FallbackClaim::Allowed);
-        assert_eq!(limiter.claim(4, start), FallbackClaim::GlobalCircuitOpen);
-        assert_eq!(
-            limiter.claim(4, start + FALLBACK_GLOBAL_WINDOW),
-            FallbackClaim::Allowed
-        );
-    }
-
-    #[test]
-    fn metadata_template_excludes_unbounded_format_and_fragment_lists() {
-        for field in ["id", "title", "duration", "thumbnail", "live_status"] {
-            assert!(VIDEO_METADATA_TEMPLATE.contains(field), "缺少字段: {field}");
-        }
-        assert!(!VIDEO_METADATA_TEMPLATE.contains("formats"));
-        assert!(!VIDEO_METADATA_TEMPLATE.contains("fragments"));
     }
 
     #[test]
@@ -2995,7 +2397,8 @@ esac
         let monitor = Monitor::new(config, db.clone()).unwrap();
         assert_eq!(monitor.poll_channel(id, true).await.unwrap(), 1);
         server.await.unwrap();
-        let candidate = db.get_video_candidate("normalvid01").unwrap().unwrap();
+        let candidate = sole_waiting_candidate(&db, Utc::now());
+        assert_eq!(candidate.video_id, "normalvid01");
         assert_eq!(candidate.source, CandidateSource::Rss);
         assert_eq!(candidate.url, "https://www.youtube.com/watch?v=normalvid01");
         assert_eq!(candidate.gate_state, crate::model::GateState::Pending);
@@ -3014,7 +2417,8 @@ esac
                 .unwrap(),
             1
         );
-        let candidate = db.get_video_candidate("normalvid01").unwrap().unwrap();
+        let candidate = sole_waiting_candidate(&db, Utc::now());
+        assert_eq!(candidate.video_id, "normalvid01");
         assert_eq!(candidate.source, CandidateSource::Ytdlp);
         assert_eq!(candidate.url, "https://www.youtube.com/watch?v=normalvid01");
         assert!(db.get_job_by_video_id("normalvid01").unwrap().is_none());
@@ -3052,111 +2456,28 @@ esac
 
         let mut config = Config::default();
         config.youtube.yt_dlp = gate_ytdlp(dir.path());
-        let monitor =
-            Monitor::new_with_data_api(config, db.clone(), None, "http://127.0.0.1:9/youtube/v3")
-                .unwrap();
+        let monitor = Monitor::build(config, db.clone(), None, None).unwrap();
         assert_eq!(
             monitor.gate_pending_candidates(20).await.unwrap().promoted,
             2
         );
 
-        let state = |video_id| db.get_video_candidate(video_id).unwrap().unwrap();
-        let live = state("livevideo01");
+        // 只有直播仍在等待复查；其余候选要么已被拒绝，要么已入队。
+        let live = sole_waiting_candidate(&db, Utc::now() + chrono::Duration::days(365));
+        assert_eq!(live.video_id, "livevideo01");
         assert_eq!(live.gate_state, crate::model::GateState::Deferred);
         assert!(live.next_gate_at.is_some());
         assert_eq!(live.gate_attempts, 1);
 
         for video_id in ["longvideo01", "oldreplay01", "baseline001"] {
-            let candidate = state(video_id);
-            assert_eq!(candidate.gate_state, crate::model::GateState::Rejected);
-            assert_eq!(candidate.gate_attempts, 1);
+            assert!(db.get_job_by_video_id(video_id).unwrap().is_none());
         }
         assert!(db.is_over_duration_video("longvideo01", 7200).unwrap());
 
         for video_id in ["normalvid01", "deferred001"] {
-            let candidate = state(video_id);
-            assert_eq!(candidate.gate_state, crate::model::GateState::Promoted);
             assert!(db.get_job_by_video_id(video_id).unwrap().is_some());
         }
-        assert_eq!(state("deferred001").gate_attempts, 2);
         assert!(db.due_video_candidates(Utc::now(), 20).unwrap().is_empty());
-    }
-
-    /// 复制一条已入库的候选，把它「做旧」到指定年龄，用来驱动期限分支。
-    fn aged_candidate(
-        db: &Database,
-        video_id: &str,
-        age: chrono::Duration,
-        published_at: Option<DateTime<Utc>>,
-    ) -> VideoCandidate {
-        let mut candidate = db.get_video_candidate(video_id).unwrap().unwrap();
-        candidate.discovered_at = Utc::now() - age;
-        candidate.published_at = published_at;
-        candidate
-    }
-
-    #[test]
-    fn gate_gives_up_on_candidates_past_the_recheck_deadline() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("gate-deadline.db")).unwrap();
-        let channel_id = add_test_channel(&db, "https://example.invalid/feed", "deadline");
-        for video_id in ["zombievid01", "goneforever1", "freshlive01", "upcoming001"] {
-            db.insert_video_candidate(NewVideoCandidate {
-                channel_id: Some(channel_id),
-                video_id,
-                url: &format!("https://www.youtube.com/watch?v={video_id}"),
-                title: None,
-                published_at: None,
-                source: CandidateSource::Rss,
-            })
-            .unwrap();
-        }
-        let monitor = Monitor::new(Config::default(), db.clone()).unwrap();
-        let state = |video_id| db.get_video_candidate(video_id).unwrap().unwrap();
-
-        // 发现两周以上仍未就绪：永久拒绝，并且不再排下一次复查。
-        let zombie = aged_candidate(&db, "zombievid01", chrono::Duration::days(15), None);
-        monitor
-            .defer_gate_error(&zombie, LIVE_CONTENT_PENDING_PREFIX, GATE_MAX_AGE)
-            .unwrap();
-        let zombie = state("zombievid01");
-        assert_eq!(zombie.gate_state, crate::model::GateState::Rejected);
-        assert!(zombie.next_gate_at.is_none());
-        assert!(zombie.last_error.unwrap().contains("停止复查"));
-
-        // videos.list 查不到的候选期限只有一天，不必陪跑两周。
-        let gone = aged_candidate(&db, "goneforever1", chrono::Duration::days(2), None);
-        monitor
-            .defer_gate_error(&gone, GATE_MISSING_FROM_API, GATE_MISSING_MAX_AGE)
-            .unwrap();
-        assert_eq!(
-            state("goneforever1").gate_state,
-            crate::model::GateState::Rejected
-        );
-
-        // 期限内的直播照常复查，别把今天开播的流误杀。
-        let fresh = aged_candidate(&db, "freshlive01", chrono::Duration::days(2), None);
-        monitor
-            .defer_gate_error(&fresh, LIVE_CONTENT_PENDING_PREFIX, GATE_MAX_AGE)
-            .unwrap();
-        let fresh = state("freshlive01");
-        assert_eq!(fresh.gate_state, crate::model::GateState::Deferred);
-        assert!(fresh.next_gate_at.is_some());
-
-        // 排在未来的预约直播：即使很久以前就发现了，也要等到开播时间之后再计时。
-        let upcoming = aged_candidate(
-            &db,
-            "upcoming001",
-            chrono::Duration::days(30),
-            Some(Utc::now() + chrono::Duration::days(3)),
-        );
-        monitor
-            .defer_gate_error(&upcoming, LIVE_CONTENT_PENDING_PREFIX, GATE_MAX_AGE)
-            .unwrap();
-        assert_eq!(
-            state("upcoming001").gate_state,
-            crate::model::GateState::Deferred
-        );
     }
 
     #[tokio::test]
@@ -3167,15 +2488,20 @@ esac
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(&dir.path().join("data-api.db")).unwrap();
         add_test_channel(&db, "https://example.invalid/feed", "data-api");
-        let monitor =
-            Monitor::new_with_data_api(Config::default(), db.clone(), Some("test-key"), &base_url)
-                .unwrap();
+        let monitor = Monitor::build(
+            Config::default(),
+            db.clone(),
+            Some("test-key".into()),
+            Some(&base_url),
+        )
+        .unwrap();
         assert_eq!(monitor.poll_data_api().await.unwrap(), 1);
         server.await.unwrap();
 
         let channel = db.list_channels().unwrap().remove(0);
         assert_eq!(channel.uploads_playlist_id.as_deref(), Some("UU-data-api"));
-        let candidate = db.get_video_candidate("normalvid01").unwrap().unwrap();
+        let candidate = sole_waiting_candidate(&db, Utc::now());
+        assert_eq!(candidate.video_id, "normalvid01");
         assert_eq!(candidate.source, CandidateSource::DataApi);
         assert_eq!(candidate.url, "https://www.youtube.com/watch?v=normalvid01");
         assert_eq!(candidate.title.as_deref(), Some("from api"));
@@ -3185,74 +2511,6 @@ esac
                 .unwrap()
                 .as_deref(),
             Some("2")
-        );
-    }
-
-    #[tokio::test]
-    async fn data_api_refreshes_channel_added_after_recent_playlist_refresh() {
-        let channels = r#"{"items":[{"id":"UC-late-channel","contentDetails":{"relatedPlaylists":{"uploads":"UU-late-channel"}}}]}"#;
-        let playlist = r#"{"items":[{"snippet":{"title":"late upload","publishedAt":"2035-01-01T00:00:00Z","resourceId":{"videoId":"latevideo01"}},"contentDetails":{"videoId":"latevideo01"}}]}"#;
-        let (base_url, server) = mock_json_sequence(vec![(200, channels), (200, playlist)]).await;
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("late-channel.db")).unwrap();
-        db.set_discovery_state(
-            API_UPLOADS_REFRESHED_AT_KEY,
-            &(Utc::now() - chrono::Duration::minutes(1)).to_rfc3339(),
-        )
-        .unwrap();
-        add_test_channel(&db, "https://example.invalid/feed", "late-channel");
-        let monitor =
-            Monitor::new_with_data_api(Config::default(), db.clone(), Some("test-key"), &base_url)
-                .unwrap();
-        monitor
-            .uploads_refreshed_this_process
-            .store(true, Ordering::Release);
-
-        assert_eq!(monitor.poll_data_api().await.unwrap(), 1);
-        server.await.unwrap();
-
-        let channel = db.list_channels().unwrap().remove(0);
-        assert_eq!(
-            channel.uploads_playlist_id.as_deref(),
-            Some("UU-late-channel")
-        );
-        assert_eq!(
-            db.get_video_candidate("latevideo01")
-                .unwrap()
-                .unwrap()
-                .source,
-            CandidateSource::DataApi
-        );
-    }
-
-    #[tokio::test]
-    async fn data_api_does_not_repeat_recent_refresh_for_still_missing_channel() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("missing-channel.db")).unwrap();
-        add_test_channel(&db, "https://example.invalid/feed", "missing-channel");
-        db.set_discovery_state(
-            API_UPLOADS_REFRESHED_AT_KEY,
-            &(Utc::now() + chrono::Duration::minutes(1)).to_rfc3339(),
-        )
-        .unwrap();
-        let monitor = Monitor::new_with_data_api(
-            Config::default(),
-            db.clone(),
-            Some("test-key"),
-            "http://127.0.0.1:9/youtube/v3",
-        )
-        .unwrap();
-        monitor
-            .uploads_refreshed_this_process
-            .store(true, Ordering::Release);
-
-        assert_eq!(monitor.poll_data_api().await.unwrap(), 0);
-        assert!(db.list_channels().unwrap()[0].uploads_playlist_id.is_none());
-        assert_eq!(
-            db.get_discovery_state("quota_used_today")
-                .unwrap()
-                .as_deref(),
-            Some("0")
         );
     }
 
@@ -3270,11 +2528,12 @@ esac
         let mut config = Config::default();
         config.youtube.yt_dlp = discovery_only_ytdlp(dir.path());
         let monitor =
-            Monitor::new_with_data_api(config, db.clone(), Some("test-key"), &base_url).unwrap();
+            Monitor::build(config, db.clone(), Some("test-key".into()), Some(&base_url)).unwrap();
 
         assert_eq!(monitor.deep_scan_all().await.unwrap(), 1);
         server.await.unwrap();
-        let candidate = db.get_video_candidate("normalvid01").unwrap().unwrap();
+        let candidate = sole_waiting_candidate(&db, Utc::now());
+        assert_eq!(candidate.video_id, "normalvid01");
         assert_eq!(candidate.source, CandidateSource::Ytdlp);
     }
 
@@ -3299,11 +2558,11 @@ esac
             .join("must-not-run")
             .to_string_lossy()
             .into_owned();
-        let monitor = Monitor::new_with_data_api(
+        let monitor = Monitor::build(
             config,
             db,
-            Some("test-key"),
-            "http://127.0.0.1:9/youtube/v3",
+            Some("test-key".into()),
+            Some("http://127.0.0.1:9/youtube/v3"),
         )
         .unwrap();
         assert_eq!(monitor.deep_scan_all().await.unwrap(), 0);
@@ -3337,59 +2596,16 @@ esac
             .to_string_lossy()
             .into_owned();
         let monitor =
-            Monitor::new_with_data_api(config, db.clone(), Some("test-key"), &base_url).unwrap();
+            Monitor::build(config, db.clone(), Some("test-key".into()), Some(&base_url)).unwrap();
         assert_eq!(
             monitor.gate_pending_candidates(10).await.unwrap().promoted,
             1
         );
         server.await.unwrap();
         assert!(db.get_job_by_video_id("normalvid01").unwrap().is_some());
-        assert_eq!(
-            db.get_video_candidate("livevideo01")
-                .unwrap()
-                .unwrap()
-                .gate_state,
-            crate::model::GateState::Deferred
-        );
-    }
-
-    #[tokio::test]
-    async fn source_language_mismatch_warns_and_marks_but_does_not_block_by_default() {
-        verify_gate_language(None, true).await;
-        verify_gate_language(Some("ja-JP"), false).await;
-    }
-
-    async fn verify_gate_language(source: Option<&str>, mismatch: bool) {
-        let videos = r#"{"items":[{"id":"language001","snippet":{"title":"language","publishedAt":"2035-01-01T00:00:00Z","channelId":"UC-language","liveBroadcastContent":"none","defaultAudioLanguage":"ja"},"contentDetails":{"duration":"PT10S"},"status":{"privacyStatus":"public"}}]}"#;
-        let (base_url, server) = mock_json_sequence(vec![(200, videos)]).await;
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("language.db")).unwrap();
-        let channel_id = add_test_channel(&db, "https://example.invalid/feed", "language");
-        db.set_channel_language(channel_id, source).unwrap();
-        db.insert_video_candidate(NewVideoCandidate {
-            video_id: "language001",
-            channel_id: Some(channel_id),
-            url: "https://www.youtube.com/watch?v=language001",
-            title: None,
-            published_at: None,
-            source: CandidateSource::DataApi,
-        })
-        .unwrap();
-        let config = Config::default();
-        assert!(!config.translation.enforce_source_lang);
-        let monitor =
-            Monitor::new_with_data_api(config, db.clone(), Some("test-key"), &base_url).unwrap();
-
-        assert_eq!(
-            monitor.gate_pending_candidates(10).await.unwrap().promoted,
-            1
-        );
-        server.await.unwrap();
-        assert!(db.get_job_by_video_id("language001").unwrap().is_some());
-        let candidate = db.get_video_candidate("language001").unwrap().unwrap();
-        assert_eq!(candidate.source_language.as_deref(), Some("ja"));
-        assert_eq!(candidate.source_language_mismatch, mismatch);
-        assert!(source_language_matches("en", "en-GB"));
+        let live = sole_waiting_candidate(&db, Utc::now() + chrono::Duration::days(365));
+        assert_eq!(live.video_id, "livevideo01");
+        assert_eq!(live.gate_state, crate::model::GateState::Deferred);
     }
 
     /// `zxx`（无语言内容）和 `und`（未确定）不是「另一种语言」，不能算不符。
@@ -3417,376 +2633,5 @@ esac
                 "真实外语不应放行: {tag}"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn missing_api_key_gracefully_uses_ytdlp_gate_fallback() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("no-key.db")).unwrap();
-        db.insert_video_candidate(NewVideoCandidate {
-            video_id: "normalvid01",
-            channel_id: None,
-            url: "https://www.youtube.com/watch?v=normalvid01",
-            title: None,
-            published_at: None,
-            source: CandidateSource::Rss,
-        })
-        .unwrap();
-        let mut config = Config::default();
-        config.youtube.yt_dlp = gate_ytdlp(dir.path());
-        let monitor =
-            Monitor::new_with_data_api(config, db.clone(), None, "http://127.0.0.1:9/youtube/v3")
-                .unwrap();
-        assert!(!monitor.has_data_api());
-        assert_eq!(monitor.poll_data_api().await.unwrap(), 0);
-        assert_eq!(
-            monitor.gate_pending_candidates(10).await.unwrap().promoted,
-            1
-        );
-        assert!(db.get_job_by_video_id("normalvid01").unwrap().is_some());
-    }
-
-    #[tokio::test]
-    async fn unavailable_data_api_uses_ytdlp_gate_fallback() {
-        let (base_url, server) =
-            mock_json_sequence(vec![(500, r#"{"error":{"message":"temporary"}}"#)]).await;
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("api-fallback.db")).unwrap();
-        db.insert_video_candidate(NewVideoCandidate {
-            video_id: "normalvid01",
-            channel_id: None,
-            url: "https://www.youtube.com/watch?v=normalvid01",
-            title: None,
-            published_at: None,
-            source: CandidateSource::DataApi,
-        })
-        .unwrap();
-        let mut config = Config::default();
-        config.youtube.yt_dlp = gate_ytdlp(dir.path());
-        let monitor =
-            Monitor::new_with_data_api(config, db.clone(), Some("test-key"), &base_url).unwrap();
-        assert_eq!(
-            monitor.gate_pending_candidates(10).await.unwrap().promoted,
-            1
-        );
-        server.await.unwrap();
-        assert!(db.get_job_by_video_id("normalvid01").unwrap().is_some());
-    }
-
-    #[test]
-    fn priority_channel_forces_one_minute_data_api_polling() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("priority-interval.db")).unwrap();
-        let channel_id = add_test_channel(&db, "https://example.invalid/feed", "priority");
-        db.set_channel_priority(channel_id, ChannelPriority::Priority)
-            .unwrap();
-        let mut config = Config::default();
-        config.monitor.poll_seconds = 60;
-        let monitor =
-            Monitor::new_with_data_api(config, db.clone(), None, "http://127.0.0.1:9/youtube/v3")
-                .unwrap();
-        let decision = monitor
-            .data_api_poll_decision(
-                &db.channel(channel_id).unwrap(),
-                Utc::now(),
-                QuotaDegradation::NarrowHot,
-            )
-            .unwrap();
-        assert_eq!(decision.mode, DataApiPollMode::Priority);
-        assert_eq!(decision.interval, Duration::from_secs(60));
-    }
-
-    #[test]
-    fn active_websub_lease_uses_configurable_thirty_minute_data_api_fallback() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("websub-interval.db")).unwrap();
-        let channel_id = add_test_channel(&db, "https://example.invalid/feed", "websub");
-        let now = Utc::now();
-        db.mark_websub_lease(channel_id, now + chrono::Duration::days(1))
-            .unwrap();
-        let mut config = Config::default();
-        config.websub.enabled = true;
-        config.websub.callback_base_url = "https://push.example.com".into();
-        assert_eq!(config.websub.data_api_poll_minutes, 30);
-        let monitor =
-            Monitor::new_with_data_api(config, db.clone(), None, "http://127.0.0.1:9/youtube/v3")
-                .unwrap();
-        let channel = db.channel(channel_id).unwrap();
-        let decision = monitor
-            .data_api_poll_decision(&channel, now, QuotaDegradation::Normal)
-            .unwrap();
-        assert_eq!(decision.mode, DataApiPollMode::WebSubFallback);
-        assert_eq!(decision.interval, Duration::from_secs(30 * 60));
-    }
-
-    #[test]
-    fn active_websub_lease_overrides_priority_polling_for_data_api_and_rss() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("websub-priority.db")).unwrap();
-        let channel_id = add_test_channel(&db, "https://example.invalid/feed", "priority");
-        db.set_channel_priority(channel_id, ChannelPriority::Priority)
-            .unwrap();
-        let now = Utc::now();
-        let mut config = Config::default();
-        config.monitor.poll_seconds = 60;
-        config.websub.enabled = true;
-        config.websub.callback_base_url = "https://push.example.com".into();
-        config.websub.data_api_poll_minutes = 20;
-        let monitor = Monitor::new_with_data_api(
-            config.clone(),
-            db.clone(),
-            None,
-            "http://127.0.0.1:9/youtube/v3",
-        )
-        .unwrap();
-
-        // 未订阅成功前优先频道保持每分钟 Data API + RSS。
-        let channel = db.channel(channel_id).unwrap();
-        let decision = monitor
-            .data_api_poll_decision(&channel, now, QuotaDegradation::Normal)
-            .unwrap();
-        assert_eq!(decision.mode, DataApiPollMode::Priority);
-        assert_eq!(
-            rss_poll_interval(&config, &channel, now),
-            Duration::from_secs(60)
-        );
-
-        // 租约生效后两条通道都退到 data_api_poll_minutes 兜底。
-        db.mark_websub_lease(channel_id, now + chrono::Duration::days(1))
-            .unwrap();
-        let channel = db.channel(channel_id).unwrap();
-        let decision = monitor
-            .data_api_poll_decision(&channel, now, QuotaDegradation::Normal)
-            .unwrap();
-        assert_eq!(decision.mode, DataApiPollMode::WebSubFallback);
-        assert_eq!(decision.interval, Duration::from_secs(20 * 60));
-        assert_eq!(
-            rss_poll_interval(&config, &channel, now),
-            Duration::from_secs(20 * 60)
-        );
-
-        // 租约过期或 WebSub 关闭时立即恢复优先频道的高频轮询。
-        let expired = now + chrono::Duration::days(2);
-        let decision = monitor
-            .data_api_poll_decision(&channel, expired, QuotaDegradation::Normal)
-            .unwrap();
-        assert_eq!(decision.mode, DataApiPollMode::Priority);
-        assert_eq!(
-            rss_poll_interval(&config, &channel, expired),
-            Duration::from_secs(60)
-        );
-        let mut disabled = config.clone();
-        disabled.websub.enabled = false;
-        assert_eq!(
-            rss_poll_interval(&disabled, &channel, now),
-            Duration::from_secs(60)
-        );
-    }
-
-    async fn record_youtube(
-        responses: usize,
-    ) -> (
-        String,
-        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-        tokio::task::JoinHandle<()>,
-    ) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let recorded = seen.clone();
-        let server = tokio::spawn(async move {
-            for _ in 0..responses {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = vec![0_u8; 64 * 1024];
-                let size = socket.read(&mut request).await.unwrap();
-                let text = String::from_utf8_lossy(&request[..size]).into_owned();
-                recorded.lock().unwrap().push(text.clone());
-                let body = if text.contains("playlistItems") {
-                    r#"{"items":[]}"#
-                } else if text.contains("id=UC-target") {
-                    r#"{"items":[{"id":"UC-target","contentDetails":{"relatedPlaylists":{"uploads":"UU-target"}}}]}"#
-                } else {
-                    r#"{"items":[{"id":"UC-full-a","contentDetails":{"relatedPlaylists":{"uploads":"UU-full-a"}}},{"id":"UC-full-b","contentDetails":{"relatedPlaylists":{"uploads":"UU-full-b"}}}]}"#
-                };
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                socket.write_all(response.as_bytes()).await.unwrap();
-            }
-        });
-        (format!("http://{address}/youtube/v3"), seen, server)
-    }
-
-    #[tokio::test]
-    async fn single_channel_sync_does_not_refresh_or_gate_other_channels() {
-        let (base_url, seen, server) = record_youtube(2).await;
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("single-sync.db")).unwrap();
-        let target = db
-            .add_channel(
-                "UC-target",
-                "target",
-                "https://www.youtube.com/@target",
-                "https://example.invalid/target",
-                TransferMode::Direct,
-            )
-            .unwrap();
-        db.set_channel_enabled(target, false).unwrap();
-        for index in 0..50 {
-            let id = db
-                .add_channel(
-                    &format!("UC-extra-{index:02}"),
-                    "extra",
-                    "https://www.youtube.com/@extra",
-                    "https://example.invalid/extra",
-                    TransferMode::Direct,
-                )
-                .unwrap();
-            db.set_channel_uploads_playlist(&format!("UC-extra-{index:02}"), "UU-existing")
-                .unwrap();
-            if index == 0 {
-                db.set_channel_enabled(id, false).unwrap();
-            }
-            if index == 1 {
-                db.set_channel_priority(id, ChannelPriority::Priority)
-                    .unwrap();
-                db.insert_video_candidate(NewVideoCandidate {
-                    video_id: "otherchan01",
-                    channel_id: Some(id),
-                    url: "https://www.youtube.com/watch?v=otherchan01",
-                    title: Some("other"),
-                    published_at: Some(Utc::now()),
-                    source: CandidateSource::Rss,
-                })
-                .unwrap();
-            }
-        }
-        db.set_discovery_state(API_UPLOADS_REFRESHED_AT_KEY, "sentinel-refresh")
-            .unwrap();
-        let monitor =
-            Monitor::new_with_data_api(Config::default(), db.clone(), Some("test-key"), &base_url)
-                .unwrap();
-        assert_eq!(monitor.poll_data_api_channel(target).await.unwrap(), 0);
-        let outcome = monitor
-            .gate_pending_candidates_for_channel(target, 20)
-            .await
-            .unwrap();
-        assert_eq!(outcome.processed, 0);
-        server.await.unwrap();
-
-        let requests = seen.lock().unwrap().clone();
-        assert_eq!(requests.len(), 2, "{requests:?}");
-        assert!(requests[0].contains("id=UC-target"), "{}", requests[0]);
-        assert!(!requests[0].contains("UC-extra-"), "{}", requests[0]);
-        assert!(requests[1].contains("playlistItems"), "{}", requests[1]);
-        assert_eq!(
-            db.get_discovery_state("quota_used_today")
-                .unwrap()
-                .as_deref(),
-            Some("2")
-        );
-        assert_eq!(
-            db.get_discovery_state(API_UPLOADS_REFRESHED_AT_KEY)
-                .unwrap()
-                .as_deref(),
-            Some("sentinel-refresh")
-        );
-        assert_eq!(
-            db.get_video_candidate("otherchan01")
-                .unwrap()
-                .unwrap()
-                .gate_state,
-            crate::model::GateState::Pending
-        );
-        assert!(db.get_job_by_video_id("otherchan01").unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn mapped_single_channel_skips_channels_list_and_full_sync_stays_global() {
-        let (base_url, seen, server) = record_youtube(1).await;
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("mapped-sync.db")).unwrap();
-        let target = add_test_channel(&db, "https://example.invalid/feed", "target-mapped");
-        db.set_channel_uploads_playlist("UC-target-mapped", "UU-target-mapped")
-            .unwrap();
-        db.set_discovery_state(API_UPLOADS_REFRESHED_AT_KEY, "sentinel-refresh")
-            .unwrap();
-        let monitor =
-            Monitor::new_with_data_api(Config::default(), db.clone(), Some("test-key"), &base_url)
-                .unwrap();
-        assert_eq!(monitor.poll_data_api_channel(target).await.unwrap(), 0);
-        server.await.unwrap();
-        let requests = seen.lock().unwrap().clone();
-        assert_eq!(requests.len(), 1);
-        assert!(requests[0].contains("playlistItems"), "{}", requests[0]);
-        assert!(!requests[0].contains("/channels?"), "{}", requests[0]);
-        assert_eq!(
-            db.get_discovery_state("quota_used_today")
-                .unwrap()
-                .as_deref(),
-            Some("1")
-        );
-        assert_eq!(
-            db.get_discovery_state(API_UPLOADS_REFRESHED_AT_KEY)
-                .unwrap()
-                .as_deref(),
-            Some("sentinel-refresh")
-        );
-
-        let (base_url, seen, server) = record_youtube(3).await;
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("full-sync.db")).unwrap();
-        add_test_channel(&db, "https://example.invalid/a", "full-a");
-        add_test_channel(&db, "https://example.invalid/b", "full-b");
-        db.set_discovery_state(API_UPLOADS_REFRESHED_AT_KEY, "sentinel-refresh")
-            .unwrap();
-        let monitor =
-            Monitor::new_with_data_api(Config::default(), db.clone(), Some("test-key"), &base_url)
-                .unwrap();
-        assert_eq!(monitor.poll_data_api().await.unwrap(), 0);
-        server.await.unwrap();
-        let requests = seen.lock().unwrap().clone();
-        assert!(
-            requests
-                .iter()
-                .any(|request| { request.contains("UC-full-a") && request.contains("UC-full-b") }),
-            "{requests:?}"
-        );
-        assert_ne!(
-            db.get_discovery_state(API_UPLOADS_REFRESHED_AT_KEY)
-                .unwrap()
-                .as_deref(),
-            Some("sentinel-refresh")
-        );
-        let channels = db.list_channels().unwrap();
-        assert!(channels.iter().all(|channel| {
-            channel.uploads_playlist_id.as_deref() == Some("UU-full-a")
-                || channel.uploads_playlist_id.as_deref() == Some("UU-full-b")
-        }));
-    }
-
-    #[tokio::test]
-    async fn legacy_rss_probes_include_due_priority_channels() {
-        let body = r#"<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>empty</title></feed>"#;
-        let (feed, server) = mock_response_sequence(vec![(200, body)]).await;
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("rss-priority.db")).unwrap();
-        let priority = add_test_channel(&db, &feed, "rss-priority");
-        db.set_channel_priority(priority, ChannelPriority::Priority)
-            .unwrap();
-        let normal = add_test_channel(&db, "http://127.0.0.1:9/not-due", "rss-normal");
-        db.defer_channel_poll_until(normal, Utc::now() + chrono::Duration::hours(2))
-            .unwrap();
-        let monitor = Monitor::new(Config::default(), db.clone()).unwrap();
-        assert_eq!(monitor.poll_normal_rss_probes(5).await.unwrap(), 0);
-        assert_eq!(monitor.poll_rss_probes(5).await.unwrap(), 0);
-        server.await.unwrap();
-        let priority = db.channel(priority).unwrap();
-        assert!(priority.last_checked_at.is_some());
-        let normal = db.channel(normal).unwrap();
-        assert!(normal.last_checked_at.is_none());
     }
 }

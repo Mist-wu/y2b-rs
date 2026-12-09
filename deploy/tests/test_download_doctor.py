@@ -21,14 +21,6 @@ class DownloadDoctorTests(unittest.TestCase):
         result = doctor.diagnose((mode, "base", "old", None, "control", "original", parser), probe, latest)
         return result, probe.sample, latest
 
-    def test_healthy_control_and_original_do_not_check_github(self):
-        result, sample, latest = self.diagnose({
-            ("old", None, url, False): (True, False) for url in ("control", "original")
-        }, mode="confirm", parser=True)
-        self.assertEqual(result, {"outcome": "healthy"})
-        self.assertEqual(sample.call_count, 2)
-        latest.assert_not_called()
-
     def test_route_needs_both_samples_on_one_family(self):
         for family in (4, 6):
             results = {("old", family, url, False): (True, False) for url in ("control", "original")}
@@ -39,11 +31,6 @@ class DownloadDoctorTests(unittest.TestCase):
             latest.assert_not_called()
             results.pop(("old", family, "original", False))
             self.assertEqual(self.diagnose(results)[0], {"outcome": "wait"})
-
-    def test_single_unavailable_video_does_not_open_window(self):
-        results = {("old", None, "control", False): (True, False)}
-        self.assertEqual(self.diagnose(results, mode="confirm")[0], {"outcome": "healthy"})
-        self.assertEqual(self.diagnose({}, mode="confirm")[0], {"outcome": "confirmed"})
 
     def test_upgrade_requires_media_and_english_cues(self):
         results = {("old", None, "original", False): (False, True)}

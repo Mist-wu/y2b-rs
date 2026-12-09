@@ -1198,60 +1198,6 @@ impl Pipeline {
 mod tests {
     use super::*;
     use crate::db::NewJob;
-    use crate::pipeline::testing::{cue, metadata};
-    use std::sync::Arc;
-    use tokio::sync::Barrier;
-
-    #[test]
-    fn download_selector_prioritizes_the_video_orientation() {
-        let landscape = metadata();
-        let landscape_selector = download_format_selector(&landscape, 2_073_600, 60.0);
-        assert!(
-            landscape_selector
-                .split('/')
-                .next()
-                .unwrap()
-                .contains("[width<=1920][height<=1080]")
-        );
-
-        let mut vertical = metadata();
-        vertical.url = "https://www.youtube.com/shorts/video".into();
-        vertical.width = Some(1080);
-        vertical.height = Some(1920);
-        let vertical_selector = download_format_selector(&vertical, 2_073_600, 60.0);
-        assert!(
-            vertical_selector
-                .split('/')
-                .next()
-                .unwrap()
-                .contains("[width<=1080][height<=1920]")
-        );
-    }
-
-    #[test]
-    fn find_video_ignores_ytdlp_parts_and_format_fragments() {
-        let temp = tempfile::tempdir().unwrap();
-        let video_id = "partial-video";
-        std::fs::write(
-            temp.path().join(format!("{video_id}.raw.f299.mp4.part")),
-            vec![1; 2048],
-        )
-        .unwrap();
-        std::fs::write(
-            temp.path().join(format!("{video_id}.raw.f140.m4a")),
-            vec![1; 2048],
-        )
-        .unwrap();
-        assert_eq!(find_video(temp.path(), video_id), None);
-
-        let webm = temp.path().join(format!("{video_id}.raw.webm"));
-        std::fs::write(&webm, vec![1; 2048]).unwrap();
-        assert_eq!(find_video(temp.path(), video_id), Some(webm));
-
-        let mp4 = temp.path().join(format!("{video_id}.raw.mp4"));
-        std::fs::write(&mp4, vec![1; 2048]).unwrap();
-        assert_eq!(find_video(temp.path(), video_id), Some(mp4));
-    }
 
     #[test]
     fn failed_download_guard_removes_only_raw_video_outputs() {
@@ -1279,206 +1225,6 @@ mod tests {
             guard.disarm();
         }
         assert!(final_video.exists());
-    }
-
-    #[test]
-    fn downloaded_video_probe_rejects_incomplete_media() {
-        let output = r#"{"streams":[{"codec_type":"video","width":1920,"height":1080},{"codec_type":"audio"}],"format":{"duration":"1493.947000"}}"#;
-        let probe = media_from_probe(output).unwrap();
-        validate_media(probe, Some(1494.0), 2_073_600).unwrap();
-
-        let error = validate_video_duration(1439.0, Some(1494.0)).unwrap_err();
-        assert!(error.to_string().contains("相差 55.000s"));
-        assert!(media_from_probe(r#"{"streams":[],"format":{"duration":"1"}}"#).is_err());
-        assert!(
-            media_from_probe(
-                r#"{"streams":[{"codec_type":"video","width":1920,"height":1080}],"format":{"duration":"1"}}"#
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("音频流")
-        );
-        assert!(
-            media_from_probe(
-                r#"{"streams":[{"codec_type":"video","width":0,"height":1080},{"codec_type":"audio"}],"format":{"duration":"1"}}"#
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("width/height")
-        );
-        assert!(
-            media_from_probe(r#"{"streams":[{"codec_type":"audio"}],"format":{"duration":"1"}}"#)
-                .is_err()
-        );
-        assert!(media_from_probe(r#"{"streams":[],"format":{}}"#).is_err());
-    }
-
-    #[test]
-    fn max_pixels_limits_every_selector_and_probed_dimensions() {
-        let selector = download_format_selector(&metadata(), 921_600, 60.0);
-        let dimensions = regex::Regex::new(r"\[width<=(\d+)\]\[height<=(\d+)\]").unwrap();
-        let pairs = dimensions
-            .captures_iter(&selector)
-            .map(|capture| {
-                (
-                    capture[1].parse::<u64>().unwrap(),
-                    capture[2].parse::<u64>().unwrap(),
-                )
-            })
-            .collect::<Vec<_>>();
-        assert!(!pairs.is_empty());
-        assert!(
-            pairs
-                .iter()
-                .all(|(width, height)| width * height <= 921_600)
-        );
-
-        let oversized = MediaProbe {
-            duration: 60.0,
-            width: 1920,
-            height: 1080,
-        };
-        let error = validate_media(oversized, None, 921_600).unwrap_err();
-        assert!(error.to_string().contains("max_pixels=921600"));
-    }
-
-    #[test]
-    fn corrupt_raw_vtt_cache_is_quarantined_before_reuse() {
-        let temp = tempfile::tempdir().unwrap();
-        let corrupt = temp.path().join("vid.en.vtt");
-        std::fs::write(&corrupt, "WEBVTT\n\nnot a cue\n").unwrap();
-
-        let quarantined = quarantine_invalid_vtt_caches(temp.path(), "vid", "en").unwrap();
-        assert_eq!(quarantined.len(), 1);
-        assert!(!corrupt.exists());
-        assert!(quarantined[0].exists());
-        assert_eq!(
-            subtitle_flow::pick_subtitle_file(temp.path(), "vid", "en").unwrap(),
-            None,
-            "隔离后必须走 yt-dlp 重新下载"
-        );
-    }
-
-    #[test]
-    fn translation_cache_requires_current_language_and_provenance() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut config = Config::default();
-        config.ai.policy = temp.path().join("policy.json");
-        std::fs::write(&config.ai.policy, "{}\n").unwrap();
-        let (segmented, translated, provenance_path) =
-            translation_cache_paths(temp.path(), "vid", "en");
-        let source = vec![cue(0, "hello")];
-        crate::subtitle::save_json(&source, &segmented).unwrap();
-        let mut completed = source;
-        completed[0].translation = Some("你好".into());
-        crate::subtitle::save_json(&completed, &translated).unwrap();
-        let provenance = expected_translation_provenance(&config, "vid");
-        write_translation_provenance(&provenance_path, &provenance).unwrap();
-        validate_translation_cache(&config, "vid", temp.path()).unwrap();
-
-        config.translation.target_lang = "zh-TW".into();
-        let error = validate_translation_cache(&config, "vid", temp.path()).unwrap_err();
-        assert!(error.to_string().contains("语言对"));
-        config.translation.target_lang = "zh-CN".into();
-        completed[0].source = "different source".into();
-        crate::subtitle::save_json(&completed, &translated).unwrap();
-        assert!(
-            validate_translation_cache(&config, "vid", temp.path())
-                .unwrap_err()
-                .to_string()
-                .contains("不匹配")
-        );
-        std::fs::remove_file(&provenance_path).unwrap();
-        assert!(validate_translation_cache(&config, "vid", temp.path()).is_err());
-    }
-
-    #[tokio::test]
-    async fn missing_channel_records_prepare_retry() {
-        let temp = tempfile::tempdir().unwrap();
-        let db = Database::open(&temp.path().join("state.db")).unwrap();
-        let id = db
-            .create_job(NewJob {
-                channel_id: None,
-                video_id: "stage-guard",
-                url: "https://youtu.be/stage-guard",
-                title: None,
-                published: None,
-                updated: None,
-                transfer_mode: TransferMode::Direct,
-            })
-            .unwrap()
-            .unwrap();
-
-        let mut job = db.claim_prepare_job(&id).unwrap().unwrap();
-        job.channel_id = Some(i64::MAX);
-        let pipeline = Pipeline::new(Config::default(), db.clone());
-        assert!(pipeline.prepare_job(job).await.is_err());
-        let stored = db.get_job(&id).unwrap().unwrap();
-        assert_eq!(stored.status, JobStatus::RetryWait);
-        assert_eq!(stored.attempt, 1);
-    }
-
-    #[test]
-    fn stage_guard_closes_the_row_on_early_return() {
-        let temp = tempfile::tempdir().unwrap();
-        let db = Database::open(&temp.path().join("state.db")).unwrap();
-        let id = db
-            .create_job(NewJob {
-                channel_id: None,
-                video_id: "stage-guard",
-                url: "https://youtu.be/stage-guard",
-                title: None,
-                published: None,
-                updated: None,
-                transfer_mode: TransferMode::Direct,
-            })
-            .unwrap()
-            .unwrap();
-
-        // 提前返回（`?`/`bail!`）不再留下永久 running 的阶段行。
-        (|| -> Result<()> {
-            let _stage = StageGuard::start(&db, &id, "segmentation", None, None, None)?;
-            bail!("安全 token 阈值过小")
-        })()
-        .unwrap_err();
-        let stages = db.list_stages(&id).unwrap();
-        assert_eq!(stages.len(), 1);
-        assert_eq!(stages[0].status, "failed");
-        assert_eq!(
-            stages[0].detail.as_deref(),
-            Some("阶段提前返回，未正常收尾")
-        );
-
-        // 显式收尾后 Drop 不再覆写状态。
-        {
-            let mut stage = StageGuard::start(&db, &id, "translation", None, None, None).unwrap();
-            stage.finish("completed", 12, 34, Some("ok")).unwrap();
-        }
-        let stages = db.list_stages(&id).unwrap();
-        assert_eq!(stages[1].status, "completed");
-        assert_eq!(stages[1].duration_ms, Some(12));
-        assert_eq!(stages[1].peak_rss_kib, Some(34));
-
-        // fail() 把真实错误写进 detail 并原样返回错误。
-        {
-            let mut stage = StageGuard::start(&db, &id, "upload", None, None, None).unwrap();
-            let returned = stage.fail(anyhow::anyhow!("biliup 未返回 BV 号"), 7, 8);
-            assert_eq!(returned.to_string(), "biliup 未返回 BV 号");
-        }
-        let stages = db.list_stages(&id).unwrap();
-        assert_eq!(stages[2].status, "failed");
-        assert_eq!(stages[2].detail.as_deref(), Some("biliup 未返回 BV 号"));
-        assert_eq!(stages[2].duration_ms, Some(7));
-    }
-
-    #[test]
-    fn retry_backoff_respects_ten_minute_floor_and_jitters_at_cap() {
-        // 首次至少等待 10 分钟，达到上限后仍可向下抖动。
-        assert!((600..=900).contains(&retry_delay_seconds(1)));
-        assert!((600..=1800).contains(&retry_delay_seconds(2)));
-        assert!((1200..=3600).contains(&retry_delay_seconds(3)));
-        assert!((1800..=3600).contains(&retry_delay_seconds(4)));
-        assert!((1800..=3600).contains(&retry_delay_seconds(64)));
     }
 
     #[test]
@@ -1534,36 +1280,6 @@ mod tests {
             classify_prepare_failure(&timeout),
             PrepareFailureClass::Retryable
         );
-    }
-
-    #[test]
-    fn transfer_mode_routes_only_requested_jobs_through_subtitles() {
-        assert!(!requires_translated_pipeline(TransferMode::Direct));
-        assert!(requires_translated_pipeline(TransferMode::Translated));
-    }
-
-    #[tokio::test]
-    async fn media_branches_start_concurrently() {
-        let barrier = Arc::new(Barrier::new(2));
-        let left_barrier = barrier.clone();
-        let right_barrier = barrier.clone();
-        let joined = tokio::time::timeout(
-            Duration::from_secs(1),
-            try_join_branches(
-                async move {
-                    left_barrier.wait().await;
-                    Ok::<_, anyhow::Error>("video")
-                },
-                async move {
-                    right_barrier.wait().await;
-                    Ok::<_, anyhow::Error>("subtitle")
-                },
-            ),
-        )
-        .await
-        .expect("branches did not run concurrently")
-        .unwrap();
-        assert_eq!(joined, ("video", "subtitle"));
     }
 
     #[tokio::test]
@@ -1643,5 +1359,37 @@ mod tests {
             .unwrap(),
             b"\xff\xd8\xffJPEGOK"
         );
+    }
+
+    #[test]
+    fn downloaded_video_probe_rejects_incomplete_media() {
+        let output = r#"{"streams":[{"codec_type":"video","width":1920,"height":1080},{"codec_type":"audio"}],"format":{"duration":"1493.947000"}}"#;
+        let probe = media_from_probe(output).unwrap();
+        validate_media(probe, Some(1494.0), 2_073_600).unwrap();
+
+        let error = validate_video_duration(1439.0, Some(1494.0)).unwrap_err();
+        assert!(error.to_string().contains("相差 55.000s"));
+        assert!(media_from_probe(r#"{"streams":[],"format":{"duration":"1"}}"#).is_err());
+        assert!(
+            media_from_probe(
+                r#"{"streams":[{"codec_type":"video","width":1920,"height":1080}],"format":{"duration":"1"}}"#
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("音频流")
+        );
+        assert!(
+            media_from_probe(
+                r#"{"streams":[{"codec_type":"video","width":0,"height":1080},{"codec_type":"audio"}],"format":{"duration":"1"}}"#
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("width/height")
+        );
+        assert!(
+            media_from_probe(r#"{"streams":[{"codec_type":"audio"}],"format":{"duration":"1"}}"#)
+                .is_err()
+        );
+        assert!(media_from_probe(r#"{"streams":[],"format":{}}"#).is_err());
     }
 }

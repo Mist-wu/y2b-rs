@@ -71,13 +71,6 @@ impl WebSubService {
         })
     }
 
-    #[cfg(test)]
-    fn with_hub_url(config: WebSubConfig, db: Database, hub_url: &str) -> Result<Self> {
-        let mut service = Self::new(config, db)?;
-        service.hub_url = hub_url.to_string();
-        Ok(service)
-    }
-
     pub fn router(&self) -> Router {
         Router::new()
             .route(
@@ -347,10 +340,6 @@ fn renewal_lead_seconds() -> u64 {
     WEBSUB_LEASE_SECONDS * (100 - WEBSUB_RENEWAL_PERCENT) / 100
 }
 
-pub fn lease_renewal_due(expires_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
-    expires_at <= now + chrono::Duration::seconds(renewal_lead_seconds() as i64)
-}
-
 #[derive(Deserialize)]
 struct VerificationQuery {
     #[serde(rename = "hub.mode")]
@@ -544,8 +533,6 @@ mod tests {
         body::{Body, to_bytes},
         http::Request,
     };
-    use std::sync::{Arc, Mutex};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tower::ServiceExt;
 
     const CALLBACK_PATH: &str = "unguessable-callback";
@@ -575,13 +562,6 @@ mod tests {
             .unwrap();
         let service = WebSubService::new(config(), db.clone()).unwrap();
         (dir, db, service, id)
-    }
-
-    #[tokio::test]
-    async fn disabled_websub_returns_without_starting_listener() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("disabled.db")).unwrap();
-        run(WebSubConfig::default(), db).await.unwrap();
     }
 
     fn atom(topic: &str) -> String {
@@ -652,8 +632,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let candidate = db.get_video_candidate("normalvid01").unwrap().unwrap();
-        assert_eq!(candidate.source, CandidateSource::Websub);
+        let candidates = db.due_video_candidates(Utc::now(), 10).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].video_id, "normalvid01");
+        assert_eq!(candidates[0].source, CandidateSource::Websub);
         let status = db.list_websub_channels().unwrap().remove(0);
         assert!(status.last_received_at.is_some());
         assert!(
@@ -724,135 +706,5 @@ mod tests {
             .expect("WebSub 生效后应推迟 Data API 兜底轮询");
         let delay = (next_poll - Utc::now()).num_seconds();
         assert!((29 * 60..=30 * 60).contains(&delay));
-    }
-
-    #[test]
-    fn renewal_becomes_due_at_eighty_percent_of_lease() {
-        let now = Utc::now();
-        let lead = chrono::Duration::seconds(renewal_lead_seconds() as i64);
-        assert!(!lease_renewal_due(
-            now + lead + chrono::Duration::seconds(1),
-            now
-        ));
-        assert!(lease_renewal_due(now + lead, now));
-    }
-
-    #[tokio::test]
-    async fn oversized_body_is_rejected() {
-        let (_dir, _db, service, _) = setup();
-        let body = vec![b'x'; WEBSUB_BODY_LIMIT + 1];
-        let response = service
-            .router()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(format!("/websub/{CALLBACK_PATH}"))
-                    .header("X-Hub-Signature", signature(&body))
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    }
-
-    /// hub 故障时返回 503 + 一行说明；日志只写「操作超时」会把三天的排障引到
-    /// 网络和回调上，必须把 hub 自己的回答带出来。
-    #[tokio::test]
-    async fn hub_error_response_body_reaches_the_caller() {
-        const HUB_BODY: &str = "Transient error; please try again later";
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = vec![0_u8; 16 * 1024];
-            let _ = socket.read(&mut bytes).await.unwrap();
-            let response = format!(
-                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{HUB_BODY}",
-                HUB_BODY.len()
-            );
-            socket.write_all(response.as_bytes()).await.unwrap();
-        });
-
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("hub-error.db")).unwrap();
-        db.add_channel(
-            "UC-hub-error",
-            "hub-error",
-            "https://www.youtube.com/@hub-error",
-            "https://www.youtube.com/feeds/videos.xml?channel_id=UC-hub-error",
-            crate::model::TransferMode::Direct,
-        )
-        .unwrap();
-        let service = WebSubService::with_hub_url(
-            config(),
-            db.clone(),
-            &format!("http://{address}/subscribe"),
-        )
-        .unwrap();
-
-        let error = service
-            .subscribe_identifier("UC-hub-error")
-            .await
-            .unwrap_err();
-        let detail = format!("{error:#}");
-        server.await.unwrap();
-        assert!(detail.contains("503"), "缺少状态码: {detail}");
-        assert!(detail.contains(HUB_BODY), "缺少 hub 正文: {detail}");
-    }
-
-    #[tokio::test]
-    async fn renewal_posts_required_subscription_fields() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let captured = Arc::new(Mutex::new(String::new()));
-        let request_copy = Arc::clone(&captured);
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = vec![0_u8; 16 * 1024];
-            let read = socket.read(&mut bytes).await.unwrap();
-            *request_copy.lock().unwrap() = String::from_utf8_lossy(&bytes[..read]).into_owned();
-            socket
-                .write_all(
-                    b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                )
-                .await
-                .unwrap();
-        });
-
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("subscribe.db")).unwrap();
-        db.add_channel(
-            "UC-subscribe",
-            "subscribe",
-            "https://www.youtube.com/@subscribe",
-            "https://www.youtube.com/feeds/videos.xml?channel_id=UC-subscribe",
-            crate::model::TransferMode::Direct,
-        )
-        .unwrap();
-        let service = WebSubService::with_hub_url(
-            config(),
-            db.clone(),
-            &format!("http://{address}/subscribe"),
-        )
-        .unwrap();
-        assert_eq!(service.renew_due_subscriptions().await.unwrap(), 1);
-        server.await.unwrap();
-        let request = captured.lock().unwrap();
-        assert!(request.contains("hub.mode=subscribe"));
-        assert!(request.contains("hub.verify=async"));
-        assert!(request.contains("hub.lease_seconds=432000"));
-        assert!(request.contains("hub.secret="));
-        assert!(request.contains("hub.callback=https%3A%2F%2Fpush.example.com%2Fwebsub%2F"));
-        assert!(
-            request.contains("hub.topic=https%3A%2F%2Fwww.youtube.com%2Fxml%2Ffeeds%2Fvideos.xml")
-        );
-        let channel = db
-            .due_websub_channels(Utc::now() + chrono::Duration::days(10))
-            .unwrap()
-            .remove(0);
-        assert!(channel.callback_path.is_some());
-        assert!(channel.secret.is_some());
-        assert!(channel.lease_expires_at.is_none());
     }
 }

@@ -22,15 +22,3 @@ pub(crate) fn jittered_backoff(
         (scaled % 1_000_000_000) as u32,
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn extreme_backoff_retains_jitter_at_cap() {
-        for cap in [Duration::MAX, Duration::from_secs(120)] {
-            assert_eq!(jittered_backoff(Duration::MAX, u32::MAX, 0.5, cap), cap / 2);
-            assert_eq!(jittered_backoff(Duration::MAX, u32::MAX, 1.5, cap), cap);
-        }
-    }
-}

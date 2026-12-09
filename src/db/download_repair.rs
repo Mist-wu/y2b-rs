@@ -153,10 +153,6 @@ impl Database {
         Ok(())
     }
 
-    pub fn download_repair_pending(&self) -> Result<bool> {
-        self.repair_pending(RepairKind::Download)
-    }
-
     pub fn repair_pending(&self, kind: RepairKind) -> Result<bool> {
         Ok(self.get_setting(kind.work_key())?.is_some())
     }

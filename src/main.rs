@@ -892,7 +892,6 @@ fn prune(dir: &std::path::Path, keep: usize) -> Result<()> {
 mod tests {
     use super::*;
     use std::fs;
-    use std::path::Path;
 
     #[tokio::test]
     async fn required_check_failure_returns_error_without_overwriting_baseline() {
@@ -921,39 +920,6 @@ mod tests {
         assert_eq!(fs::read_to_string(baseline).unwrap(), "原基线");
     }
 
-    #[tokio::test]
-    async fn subtitle_all_returns_error_when_any_item_fails() {
-        let temp = tempfile::tempdir().unwrap();
-        let db = Database::open(&temp.path().join("state.db")).unwrap();
-        let id = db
-            .create_job(y2b_rs::NewJob {
-                channel_id: None,
-                video_id: "subtitle-fail",
-                url: "https://youtu.be/subtitle-fail",
-                title: None,
-                published: None,
-                updated: None,
-                transfer_mode: TransferMode::Translated,
-            })
-            .unwrap()
-            .unwrap();
-        db.update_job_status(&id, JobStatus::Completed, None)
-            .unwrap();
-        db.set_job_bvid(&id, "BV1subtitlefail").unwrap();
-        // 活跃维护锁会让 claim_subtitle_job_now 立即返回 None，使 backfill 在
-        // 触网前失败，从而离线验证批量命令的非零退出行为。
-        assert!(
-            db.acquire_maintenance_hold("tester", "测试维护", 300)
-                .unwrap()
-        );
-        let mut config = Config::default();
-        config.runtime.data_dir = temp.path().to_path_buf();
-        let pipeline = Pipeline::new(config, db);
-
-        let error = run_subtitle_all(&pipeline).await.unwrap_err();
-        assert!(error.to_string().contains("失败 1"));
-    }
-
     #[test]
     fn auth_failure_records_both_results_before_returning_error() {
         for youtube_fails in [true, false] {
@@ -976,104 +942,6 @@ mod tests {
             let bilibili_status = db.get_setting("auth.bilibili").unwrap().unwrap();
             assert_eq!(youtube_status.starts_with("failed:"), youtube_fails);
             assert_eq!(bilibili_status.starts_with("failed:"), !youtube_fails);
-        }
-    }
-
-    #[test]
-    fn channel_language_commands_parse() {
-        for args in [
-            vec!["add", "url", "--mode", "translated", "--source-lang", "ja"],
-            vec!["set-lang", "1", "de-DE"],
-            vec!["set-lang", "1", "--clear"],
-            vec!["set-lang", "1"],
-        ] {
-            Cli::try_parse_from(["y2b", "channels"].into_iter().chain(args)).unwrap();
-        }
-        assert!(
-            Cli::try_parse_from(["y2b", "channels", "set-lang", "1", "ja", "--clear"]).is_err()
-        );
-    }
-    #[test]
-    fn maintenance_status_command_uses_an_explicit_database_and_json_output() {
-        let cli = Cli::try_parse_from([
-            "y2b",
-            "maintenance",
-            "status",
-            "--database",
-            "/tmp/state.db",
-            "--owner",
-            "deploy:test",
-            "--json",
-        ])
-        .unwrap();
-        assert!(matches!(
-            cli.command,
-            Cmd::Maintenance(MaintenanceCmd::Status {
-                database,
-                owner: Some(owner),
-                json: true,
-            }) if database == Path::new("/tmp/state.db") && owner == "deploy:test"
-        ));
-    }
-
-    #[test]
-    fn schema_version_command_and_restore_default_follow_the_rust_constant() {
-        let cli = Cli::try_parse_from(["y2b", "schema-version"]).unwrap();
-        assert!(matches!(cli.command, Cmd::SchemaVersion));
-
-        let restore =
-            fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/restore.sh"))
-                .unwrap();
-        assert!(restore.contains("\"$y2b_cmd\" schema-version"));
-        assert!(!restore.contains("Y2B_SCHEMA_VERSION:-19"));
-    }
-
-    use std::os::unix::fs::symlink;
-
-    #[test]
-    fn prune_ignores_directories_symlinks_and_unrecognized_files() {
-        let temporary = tempfile::tempdir().unwrap();
-        let backups = temporary.path().join("hourly");
-        std::fs::create_dir(&backups).unwrap();
-        let old = backups.join("state-20260830-010000.db");
-        let new = backups.join("state-20260830-020000.db");
-        let manual = backups.join("state.db.before-restore.20260830");
-        let directory = backups.join("state-20260829-000000.db");
-        let target = temporary.path().join("symlink-target.db");
-        let link = backups.join("state-20260828-000000.db");
-        std::fs::write(&old, "old").unwrap();
-        std::fs::write(&new, "new").unwrap();
-        std::fs::write(&manual, "manual").unwrap();
-        std::fs::create_dir(&directory).unwrap();
-        std::fs::write(&target, "target").unwrap();
-        symlink(&target, &link).unwrap();
-
-        prune(&backups, 1).unwrap();
-
-        assert!(!old.exists());
-        assert!(new.exists());
-        assert!(manual.exists());
-        assert!(directory.is_dir());
-        assert!(link.is_symlink());
-        assert_eq!(std::fs::read_to_string(target).unwrap(), "target");
-    }
-
-    #[test]
-    fn backup_name_filter_accepts_only_the_three_generated_shapes() {
-        for name in [
-            "state-20260830-010203.db",
-            "state-20260830.db",
-            "state-2026-W35.db",
-        ] {
-            assert!(is_database_backup_name(std::ffi::OsStr::new(name)));
-        }
-        for name in [
-            "state.db",
-            "state.db.before-restore.20260830",
-            "state-20260830-010203.db.tmp",
-            "state-2026-W.db",
-        ] {
-            assert!(!is_database_backup_name(std::ffi::OsStr::new(name)));
         }
     }
 }

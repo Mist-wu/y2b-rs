@@ -169,14 +169,6 @@ impl Database {
             .conn()
             .query_row("SELECT url FROM channels WHERE id=?", [id], |r| r.get(0))?)
     }
-    pub fn channel_transfer_mode(&self, id: i64) -> Result<TransferMode> {
-        let value: String =
-            self.conn()
-                .query_row("SELECT transfer_mode FROM channels WHERE id=?", [id], |r| {
-                    r.get(0)
-                })?;
-        TransferMode::from_str(&value)
-    }
     pub fn channel_baseline(&self, id: i64) -> Result<Option<DateTime<Utc>>> {
         Ok(parse_opt(self.conn().query_row(
             "SELECT baseline_at FROM channels WHERE id=?",
@@ -357,13 +349,6 @@ impl Database {
         if changed == 0 {
             anyhow::bail!("频道不存在: {id}")
         }
-        Ok(())
-    }
-    pub fn mark_channel_checked(&self, id: i64, error: Option<&str>) -> Result<()> {
-        self.conn().execute(
-            "UPDATE channels SET last_checked_at=?,last_error=? WHERE id=?",
-            params![format_timestamp(Utc::now()), error, id],
-        )?;
         Ok(())
     }
 
@@ -583,17 +568,6 @@ impl Database {
             candidate_from_row,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?)
-    }
-
-    pub fn get_video_candidate(&self, video_id: &str) -> Result<Option<VideoCandidate>> {
-        Ok(self
-            .conn()
-            .query_row(
-                &format!("SELECT {CANDIDATE_COLUMNS} FROM video_candidates WHERE video_id=?"),
-                [video_id],
-                candidate_from_row,
-            )
-            .optional()?)
     }
 
     pub fn mark_video_candidate_source_language(

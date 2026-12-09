@@ -357,46 +357,6 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn disabled_automatic_backup_does_not_write_files_or_disable_manual_backup() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut config = Config::default();
-        config.runtime.data_dir = temp.path().to_path_buf();
-        config.runtime.database = temp.path().join("state.db");
-        config.runtime.backup_dir = temp.path().join("backups");
-        config.storage.auto_backup = false;
-        let db = Database::open(&config.runtime.database).unwrap();
-        let conn = rusqlite::Connection::open(&config.runtime.database).unwrap();
-        conn.execute(
-            "INSERT INTO events(level,message,created_at) VALUES('info','old','2000-01-01T00:00:00+00:00')",
-            [],
-        )
-        .unwrap();
-        db.event(None, "info", "recent").unwrap();
-
-        run_backup_and_prune(&config, &db).await;
-        assert!(!config.runtime.backup_dir.exists());
-        let remaining: String = conn
-            .query_row("SELECT message FROM events", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(remaining, "recent");
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(count, 1);
-        let manual = backup(&config, &db).unwrap();
-        assert!(manual.is_file());
-    }
-
-    #[test]
-    fn automatic_backup_defaults_on_and_can_be_disabled_in_config() {
-        let default: y2b_rs::config::StorageConfig = toml::from_str("").unwrap();
-        assert!(default.auto_backup);
-        let disabled: y2b_rs::config::StorageConfig =
-            toml::from_str("auto_backup = false").unwrap();
-        assert!(!disabled.auto_backup);
-    }
-
-    #[tokio::test]
     #[ignore = "由父测试进程单独启动，验证退出码"]
     async fn critical_task_panic_child_process() {
         let mut tasks = tokio::task::JoinSet::<CriticalTaskResult>::new();

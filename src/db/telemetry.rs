@@ -8,13 +8,6 @@ impl Database {
         )?;
         Ok(())
     }
-    pub fn set_job_bvid(&self, id: &str, bvid: &str) -> Result<()> {
-        self.conn().execute(
-            "UPDATE jobs SET bvid=?,updated_at=? WHERE id=?",
-            params![bvid, format_timestamp(Utc::now()), id],
-        )?;
-        Ok(())
-    }
     pub fn publication_metadata(&self, job_id: &str) -> Result<Option<PublicationMetadata>> {
         self.conn()
             .query_row(
@@ -190,18 +183,6 @@ impl Database {
                 usage_from_row,
             )
             .map_err(Into::into)
-    }
-    pub fn ai_totals_for_job(&self, job_id: &str) -> Result<AiUsage> {
-        self.conn()
-            .query_row(
-                &format!("SELECT {AI_USAGE_SELECT} FROM {AI_USAGE_ROWS} WHERE job_id=?"),
-                [job_id],
-                usage_from_row,
-            )
-            .map_err(Into::into)
-    }
-    pub fn ai_totals_for_channel(&self, channel_id: i64) -> Result<AiUsage> {
-        self.conn().query_row(&format!("SELECT {AI_USAGE_SELECT} FROM {AI_USAGE_ROWS} JOIN jobs j ON j.id=usage.job_id WHERE j.channel_id=?"), [channel_id], usage_from_row).map_err(Into::into)
     }
     pub fn ai_tokens_today(&self) -> Result<i64> {
         let day = Utc::now().format("%Y-%m-%d").to_string();
