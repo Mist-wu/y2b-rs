@@ -136,7 +136,9 @@ fn take_captured(
     peak: u64,
 ) -> ProcessOutput {
     let take = |capture: &Mutex<Vec<u8>>| {
-        String::from_utf8_lossy(&std::mem::take(&mut *capture.lock().unwrap())).to_string()
+        // 合法 UTF-8 直接接管缓冲，不再为大段输出多复制一份。
+        String::from_utf8(std::mem::take(&mut *capture.lock().unwrap()))
+            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
     };
     ProcessOutput {
         stdout: take(stdout_capture),

@@ -112,6 +112,18 @@ fn parse_biliup_submission(output: &str) -> Option<BiliupSubmissionResponse> {
         .next_back()
 }
 
+/// biliup 传完全部分片后才调用投稿接口。进程自行失败退出、最后一个错误块只涉及
+/// 分片 PUT，且全程没有出现投稿接口或其响应时，稿件必然尚未提交，可以安全重投。
+fn failed_before_submission(output: &str) -> bool {
+    let Some((_, last_error)) = output.rsplit_once("Error:") else {
+        return false;
+    };
+    last_error.contains("partNumber=")
+        && last_error.contains("uploadId=")
+        && !output.contains("/x/vu/")
+        && !output.contains("ResponseData")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CreatorArchive {
     bvid: String,
@@ -563,7 +575,18 @@ impl Pipeline {
                                 output.peak_rss_kib,
                             ));
                         }
-                        Some(BiliupSubmissionResponse::AcceptedWithoutBvid) | None => {}
+                        Some(BiliupSubmissionResponse::AcceptedWithoutBvid) => {}
+                        None if failed_before_submission(&merged) => {
+                            let interrupted = BiliupRejectedError {
+                                detail: format!("biliup 分片上传中断，稿件尚未提交: {error}"),
+                            };
+                            return Err(stage.fail(
+                                interrupted.into(),
+                                output.duration_ms,
+                                output.peak_rss_kib,
+                            ));
+                        }
+                        None => {}
                     }
                 }
                 if error.to_string().contains("启动子进程失败") {
@@ -693,6 +716,23 @@ mod tests {
             parse_biliup_submission(r#"{"code":0,"data":{"bvid":"BV-short"}}"#),
             Some(BiliupSubmissionResponse::AcceptedWithoutBvid)
         );
+    }
+
+    #[test]
+    fn only_chunk_transfer_failures_are_safe_to_resubmit() {
+        let chunk = "INFO biliup: Retry attempt #3. error sending request\n\u{1b}[23m\nError: Unknown Error\n├─▶ error sending request for url (https://upos-cs-upcdntxa.bilivideo.com/ugcever/n.mp4?uploadId=c52f&chunks=80&chunk=68&partNumber=69)\n╰─▶ connection closed before message completed";
+        assert!(failed_before_submission(chunk));
+        // 合并分片或投稿阶段出错时平台可能已经收到稿件，必须保持不确定。
+        assert!(!failed_before_submission(
+            "Error: Unknown Error\n├─▶ error sending request for url (https://upos-cs-upcdntxa.bilivideo.com/ugcever/n.mp4?output=json&uploadId=c52f)"
+        ));
+        assert!(!failed_before_submission(
+            "partNumber=69&uploadId=c52f\nError: Unknown Error\n├─▶ error sending request for url (https://member.bilibili.com/x/vu/web/add/v3)"
+        ));
+        assert!(!failed_before_submission(&format!(
+            "POST https://member.bilibili.com/x/vu/app/add\n{chunk}"
+        )));
+        assert!(!failed_before_submission("killed"));
     }
 
     #[test]

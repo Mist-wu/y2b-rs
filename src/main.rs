@@ -803,15 +803,26 @@ fn record_auth_results(db: &Database, youtube: Result<()>, bilibili: Result<()>)
 fn backup(config: &Config, db: &Database) -> Result<PathBuf> {
     let now = chrono::Utc::now();
     // 小时级每次都写；日/周级同一周期内只保留第一份。
-    let tier = |name: &str, stamp: &str, keep: usize, once_per_period: bool| -> Result<PathBuf> {
-        let dir = config.runtime.backup_dir.join(name);
-        let dest = dir.join(format!("state-{}.db", now.format(stamp)));
-        if !(once_per_period && dest.exists()) {
-            db.backup(&dest)?;
-        }
-        prune(&dir, keep)?;
-        Ok(dest)
-    };
+    // 备份写完后不再修改：同一轮的日/周备份硬链接到刚写好的那份，整库只复制一次，
+    // 持有数据库连接的时间和磁盘占用都随之减少。链接失败（如跨文件系统）时照常复制。
+    let mut written: Option<PathBuf> = None;
+    let mut tier =
+        |name: &str, stamp: &str, keep: usize, once_per_period: bool| -> Result<PathBuf> {
+            let dir = config.runtime.backup_dir.join(name);
+            let dest = dir.join(format!("state-{}.db", now.format(stamp)));
+            if !(once_per_period && dest.exists()) {
+                std::fs::create_dir_all(&dir)?;
+                let linked = written
+                    .as_ref()
+                    .is_some_and(|source| std::fs::hard_link(source, &dest).is_ok());
+                if !linked {
+                    db.backup(&dest)?;
+                }
+                written.get_or_insert_with(|| dest.clone());
+            }
+            prune(&dir, keep)?;
+            Ok(dest)
+        };
     let dest = tier("hourly", "%Y%m%d-%H%M%S", 4, false)?;
     tier("daily", "%Y%m%d", config.storage.daily_backups, true)?;
     tier("weekly", "%G-W%V", config.storage.weekly_backups, true)?;
@@ -870,6 +881,45 @@ fn prune(dir: &std::path::Path, keep: usize) -> Result<()> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn one_backup_round_copies_the_database_once_and_keeps_period_files() {
+        use std::os::unix::fs::MetadataExt;
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.runtime.backup_dir = temp.path().join("backups");
+        let db = Database::open(&temp.path().join("state.db")).unwrap();
+        let hourly = backup(&config, &db).unwrap();
+        let only = |tier: &str| {
+            let mut files = fs::read_dir(config.runtime.backup_dir.join(tier))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| is_database_backup_name(path.file_name().unwrap()))
+                .collect::<Vec<_>>();
+            assert_eq!(files.len(), 1, "{tier}");
+            files.remove(0)
+        };
+        let inode = hourly.metadata().unwrap().ino();
+        let (daily, weekly) = (only("daily"), only("weekly"));
+        assert_eq!(daily.metadata().unwrap().ino(), inode);
+        assert_eq!(weekly.metadata().unwrap().ino(), inode);
+        let restored = rusqlite::Connection::open_with_flags(
+            &daily,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let check: String = restored
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(check, "ok");
+        drop(restored);
+
+        // 同一周期内再次备份只新增小时级文件，日/周备份保持第一份。
+        fs::remove_file(&hourly).unwrap();
+        backup(&config, &db).unwrap();
+        assert_eq!(only("daily").metadata().unwrap().ino(), inode);
+        assert_eq!(only("weekly").metadata().unwrap().ino(), inode);
+    }
 
     #[tokio::test]
     async fn required_check_failure_returns_error_without_overwriting_baseline() {

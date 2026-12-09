@@ -23,7 +23,7 @@
 - **修复。** 先在维护锁内把 `download.profile` 固定为 IPv4（至 12 月 16 日），下一次五分钟复查通过并自动关窗，主服务未重启。随后发布代码修复：认证探测失败时对比地址族，固定到期前自动复查续期（规则见上节）。修改前的数据库备份为 `/var/lib/y2b/backups/repair/state-before-ipv4-pin-20261209T025723Z.db`。
 - **验证。** release `afb617c65b6b` 于 12 月 9 日 03:11:43 UTC 上线。把固定期限临时缩短到 20 分钟后，03:16:52 UTC 的维护复查确认系统默认路由仍被拒绝，并自动把 IPv4 续到 09:16:52 UTC。
 - **积压处置。** 按默认规则，窗口内发布的视频不补发。三条 `dead_letter` 发生在窗口打开之前，保留原状态，未重试。
-- **附带处置。** 11 月 30 日至 12 月 5 日有五条 `upload_uncertain` 任务（`j0A5aMaUJmc`、`bGZ2hnSLSsE`、`SMN2U89sxAY`、`CMT6RG-9UJ8`、`duX0QvgJzGo`）因分片上传中断而挂起，并阻塞部署的空闲检查。`jobs reconcile-upload` 确认创作中心没有同名稿件。按明确要求不补发：在维护锁内把对应 attempt 记为 `failed`、任务改为 `paused`，这一步未另做备份。
+- **附带处置。** 11 月 30 日至 12 月 5 日有五条 `upload_uncertain` 任务（`j0A5aMaUJmc`、`bGZ2hnSLSsE`、`SMN2U89sxAY`、`CMT6RG-9UJ8`、`duX0QvgJzGo`）因分片上传中断而挂起，并阻塞部署的空闲检查。`jobs reconcile-upload` 确认创作中心没有同名稿件。按明确要求不补发：在维护锁内把对应 attempt 记为 `failed`、任务改为 `paused`，这一步未另做备份。五条的 biliup 日志都停在分片请求（四条连接被关闭，一条 CDN 证书过期），投稿接口从未被调用；此后这类失败按普通失败退避重投，不再进入 `upload_uncertain`。
 
 ## 2026-11-30 · 封面转换阻断投稿
 

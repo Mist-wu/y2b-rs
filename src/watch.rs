@@ -117,70 +117,49 @@ async fn gate_loop(monitor: Monitor) {
     }
 }
 
+/// 调度循环连续失败多少次（约等于秒数）后放弃并交给 systemd 重启。
+const MAX_SCHEDULER_FAILURES: u32 = 60;
+
+#[derive(Default)]
+struct Workers {
+    prepare: Option<tokio::task::JoinHandle<()>>,
+    upload: Option<tokio::task::JoinHandle<()>>,
+    subtitle: Option<tokio::task::JoinHandle<()>>,
+}
+
 /// 每秒推进准备/上传队列，并在 Ctrl-C 时收尾。
+///
+/// 单次数据库错误（例如外部命令短暂占用写锁）只记录并等下一秒重试：直接退出会
+/// 中断正在进行的投稿，把它变成需要人工核对的 `upload_uncertain`。
 async fn schedule_loop(config_path: &Path, config: &Config, db: &Database) -> Result<()> {
     let mut heartbeat = skip_interval(Duration::from_secs(30));
     let mut scheduler_tick = skip_interval(Duration::from_secs(1));
-    let mut prepare_worker: Option<tokio::task::JoinHandle<()>> = None;
-    let mut upload_worker: Option<tokio::task::JoinHandle<()>> = None;
-    let mut subtitle_worker: Option<tokio::task::JoinHandle<()>> = None;
+    let mut workers = Workers::default();
     let ai_circuit_breaker = AiCircuitBreaker::default();
+    let mut failures = 0u32;
     let outcome = loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break Ok(()),
-            _ = heartbeat.tick() => db.watch_heartbeat(Utc::now())?,
+            _ = heartbeat.tick() => {
+                if let Err(error) = db.watch_heartbeat(Utc::now()) {
+                    tracing::warn!(%error, "保存心跳失败");
+                }
+            }
             _ = scheduler_tick.tick() => {
-                reap_worker(&mut prepare_worker, "准备工作线程").await;
-                reap_worker(&mut upload_worker, "上传工作线程").await;
-                reap_worker(&mut subtitle_worker, "字幕工作线程").await;
-                if prepare_worker.is_none()
-                    && !ai_circuit_breaker.is_open()
-                    && let Some(job) = db.claim_next_prepare_job()?
-                {
-                    let fresh = reload_config(config_path, config);
-                    let worker_db = db.clone();
-                    let worker_breaker = ai_circuit_breaker.clone();
-                    prepare_worker = Some(tokio::spawn(async move {
-                        if let Err(e) = Pipeline::with_ai_circuit_breaker(
-                            fresh,
-                            worker_db,
-                            worker_breaker,
-                        )
-                        .prepare_job(job)
-                        .await
-                        {
-                            tracing::error!(error = %e, "任务准备失败");
+                match schedule_tick(config_path, config, db, &ai_circuit_breaker, &mut workers).await {
+                    Ok(()) => failures = 0,
+                    Err(error) => {
+                        failures += 1;
+                        tracing::error!(error = %format!("{error:#}"), failures, "调度失败，下一秒重试");
+                        if failures >= MAX_SCHEDULER_FAILURES {
+                            break Err(error.context("调度连续失败"));
                         }
-                    }));
-                }
-                if upload_worker.is_none()
-                    && db.bilibili_submission_due(Utc::now())?
-                    && let Some(job) = db.next_ready_to_upload_job()?
-                {
-                    let fresh = reload_config(config_path, config);
-                    let worker_db = db.clone();
-                    upload_worker = Some(tokio::spawn(async move {
-                        if let Err(e) = Pipeline::new(fresh, worker_db).upload_prepared_job(job).await {
-                            tracing::error!(error = %e, "待上传任务失败");
-                        }
-                    }));
-                }
-                // CC 字幕补交独立于上传：失败已由 Pipeline 记录并安排退避重试，
-                // 这里只负责不让它占住上传 worker。
-                if subtitle_worker.is_none()
-                    && let Some(job) = db.claim_next_pending_subtitle_job(pipeline::CC_MAX_ATTEMPTS)?
-                {
-                    let fresh = reload_config(config_path, config);
-                    let worker_db = db.clone();
-                    subtitle_worker = Some(tokio::spawn(async move {
-                        let job_id = job.id.clone();
-                        if let Err(error) = Pipeline::new(fresh, worker_db).submit_pending_subtitle(job).await { tracing::error!(job_id, %error, "CC 字幕补交失败"); }
-                    }));
+                    }
                 }
             }
         }
     };
-    for worker in [prepare_worker, upload_worker, subtitle_worker]
+    for worker in [workers.prepare, workers.upload, workers.subtitle]
         .into_iter()
         .flatten()
     {
@@ -188,6 +167,58 @@ async fn schedule_loop(config_path: &Path, config: &Config, db: &Database) -> Re
         let _ = worker.await;
     }
     outcome
+}
+
+async fn schedule_tick(
+    config_path: &Path,
+    config: &Config,
+    db: &Database,
+    ai_circuit_breaker: &AiCircuitBreaker,
+    workers: &mut Workers,
+) -> Result<()> {
+    reap_worker(&mut workers.prepare, "准备工作线程").await;
+    reap_worker(&mut workers.upload, "上传工作线程").await;
+    reap_worker(&mut workers.subtitle, "字幕工作线程").await;
+    if workers.prepare.is_none()
+        && !ai_circuit_breaker.is_open()
+        && let Some(job) = db.claim_next_prepare_job()?
+    {
+        let pipeline = Pipeline::with_ai_circuit_breaker(
+            reload_config(config_path, config),
+            db.clone(),
+            ai_circuit_breaker.clone(),
+        );
+        workers.prepare = Some(tokio::spawn(async move {
+            if let Err(e) = pipeline.prepare_job(job).await {
+                tracing::error!(error = %e, "任务准备失败");
+            }
+        }));
+    }
+    if workers.upload.is_none()
+        && db.bilibili_submission_due(Utc::now())?
+        && let Some(job) = db.next_ready_to_upload_job()?
+    {
+        let pipeline = Pipeline::new(reload_config(config_path, config), db.clone());
+        workers.upload = Some(tokio::spawn(async move {
+            if let Err(e) = pipeline.upload_prepared_job(job).await {
+                tracing::error!(error = %e, "待上传任务失败");
+            }
+        }));
+    }
+    // CC 字幕补交独立于上传：失败已由 Pipeline 记录并安排退避重试，
+    // 这里只负责不让它占住上传 worker。
+    if workers.subtitle.is_none()
+        && let Some(job) = db.claim_next_pending_subtitle_job(pipeline::CC_MAX_ATTEMPTS)?
+    {
+        let pipeline = Pipeline::new(reload_config(config_path, config), db.clone());
+        workers.subtitle = Some(tokio::spawn(async move {
+            let job_id = job.id.clone();
+            if let Err(error) = pipeline.submit_pending_subtitle(job).await {
+                tracing::error!(job_id, %error, "CC 字幕补交失败");
+            }
+        }));
+    }
+    Ok(())
 }
 
 /// 优先频道拥有独立的 RSS 发现循环，不和普通频道共享每轮名额，也不运行
@@ -337,13 +368,30 @@ async fn run_backup_and_prune(config: &Config, db: &Database) {
             }
             match prune_result {
                 Ok((ai_calls, events, stages)) => {
-                    tracing::info!(ai_calls, events, stages, "历史清理完成")
+                    tracing::info!(
+                        ai_calls,
+                        events,
+                        stages,
+                        rss_kib = own_rss_kib(),
+                        "历史清理完成"
+                    )
                 }
                 Err(e) => tracing::error!(error = %e, "历史清理失败"),
             }
         }
         Err(e) => tracing::error!(error = %e, "备份任务异常结束"),
     }
+}
+
+/// 守护进程自身的常驻内存（KiB），随每轮维护日志输出，便于事后判断是否持续增长。
+fn own_rss_kib() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
+            line.split_whitespace().nth(1)?.parse().ok()
+        })
+        .unwrap_or(0)
 }
 
 async fn reap_worker(worker: &mut Option<tokio::task::JoinHandle<()>>, name: &str) {
