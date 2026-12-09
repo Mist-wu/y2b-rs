@@ -344,7 +344,11 @@ async fn run_subtitle_all(pipeline: &Pipeline) -> Result<()> {
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::from_default_env().add_directive("y2b_rs=info".parse()?),
+            // 二进制 crate 的日志目标是 `y2b`（调度、维护、备份都在这里），库是 `y2b_rs`；
+            // 只放行后者会让调度循环的告警和错误全部进不了日志。
+            tracing_subscriber::EnvFilter::from_default_env()
+                .add_directive("y2b_rs=info".parse()?)
+                .add_directive("y2b=info".parse()?),
         )
         .init();
     let cli = Cli::parse();
