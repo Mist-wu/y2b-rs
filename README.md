@@ -31,7 +31,7 @@
 | `direct` | 下载视频，用 DeepSeek 生成中文标题、简介和标签 | 不处理字幕 |
 | `translated` | 源语言字幕 → DeepSeek 分句 → DeepSeek 翻译 → 上传原片 → 提交中文 CC | B 站软字幕，观众可开关 |
 
-频道默认使用 `translation.source_lang`。添加频道时可传 `--source-lang ja`，已有频道使用 `y2b channels set-lang <id> ja` 设置。省略语言可查看当前值，传 `--clear` 则恢复全局配置。
+频道默认使用 `translation.source_lang`；该语言没有字幕轨时，自动改用视频自身的原声字幕语言（以 YouTube 字幕轨为准，不看音频语言标注），识别结果记在该视频工作目录的 `source-lang` 文件里。频道显式设置语言后不再自动识别。添加频道时可传 `--source-lang ja`，已有频道使用 `y2b channels set-lang <id> ja` 设置。省略语言可查看当前值，传 `--clear` 则恢复全局配置。
 
 `video_id` 全局唯一，同一个视频不会重复入队或重复投稿。优先频道在队列中优先处理，发现频率和 WebSub 租约的关系见[发现与筛选](docs/workflow.md#发现与筛选)。
 

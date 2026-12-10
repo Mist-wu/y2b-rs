@@ -544,6 +544,80 @@ fn select_subtitle_track(metadata: &SubtitleTracks, source: &str) -> Option<Subt
     })
 }
 
+/// 列出有内容的字幕轨（语言键和格式列表）。
+fn available_tracks<'t, 'a>(
+    tracks: &'t Option<TrackMap<'a>>,
+) -> Vec<(&'t str, &'t [TrackFormat<'a>])> {
+    tracks
+        .iter()
+        .flatten()
+        .filter_map(|(language, formats)| {
+            let formats = formats.as_deref().filter(|formats| !formats.is_empty())?;
+            Some((language.as_str(), formats))
+        })
+        .collect()
+}
+
+/// 配置的源语言没有字幕轨时，找出视频自身的原声字幕。YouTube 标注的音频语言
+/// 并不可靠（线上有标成德语、实际原声是葡萄牙语的视频），所以只认字幕轨本身：
+/// URL 不含 `tlang=` 的自动字幕就是语音识别的原语轨。同语言有人工字幕时优先用
+/// 人工字幕。没有自动原语轨时，只有恰好一种人工字幕才采用——多种人工字幕无法
+/// 判断哪种是原语。目标语言的视频无需翻译，返回 `None`。
+fn detect_original_track(
+    metadata: &SubtitleTracks,
+    target: &str,
+) -> Option<(SubtitleTrack, String)> {
+    let manual = available_tracks(&metadata.subtitles);
+    let original = available_tracks(&metadata.automatic_captions)
+        .into_iter()
+        .filter(|(_, formats)| track_translation_signal(formats) == Some(false))
+        .map(|(language, _)| language)
+        .min_by_key(|language| (!language.ends_with("-orig"), *language));
+    let (track, key) = match original {
+        Some(key) => {
+            let base = key.strip_suffix("-orig").unwrap_or(key);
+            let manual_match = manual
+                .iter()
+                .map(|(language, _)| *language)
+                .filter(|language| crate::config::matches_bcp47_source_lang(base, language))
+                .min_by_key(|language| (subtitle_language_rank(language, base), *language));
+            match manual_match {
+                Some(language) => (SubtitleTrackKind::Manual, language),
+                None => (SubtitleTrackKind::Automatic, key),
+            }
+        }
+        None => match manual.as_slice() {
+            [(language, _)] => (SubtitleTrackKind::Manual, *language),
+            _ => return None,
+        },
+    };
+    let language =
+        crate::config::normalize_source_lang(key.strip_suffix("-orig").unwrap_or(key)).ok()?;
+    let primary = |tag: &str| tag.split('-').next().unwrap_or(tag).to_ascii_lowercase();
+    (primary(&language) != primary(target)).then(|| {
+        (
+            SubtitleTrack {
+                language: key.to_string(),
+                kind: track,
+            },
+            language,
+        )
+    })
+}
+
+/// 识别出的视频语言记在工作目录，后续重试、投稿后补交 CC 字幕都沿用同一语言。
+const DETECTED_SOURCE_LANG_FILE: &str = "source-lang";
+
+pub(super) fn read_detected_source_lang(work: &Path) -> Option<String> {
+    let raw = fs::read_to_string(work.join(DETECTED_SOURCE_LANG_FILE)).ok()?;
+    crate::config::normalize_source_lang(raw.trim()).ok()
+}
+
+/// 字幕已按识别出的语言下载；调用方需要换用该语言重新走一遍字幕流程。
+#[derive(Debug, thiserror::Error)]
+#[error("视频字幕语言为 {0}，与配置的源语言不同")]
+struct SourceLanguageDetected(String);
+
 fn parse_subtitle_tracks(stdout: &str) -> Result<SubtitleTracks<'_>> {
     let json = stdout
         .lines()
@@ -749,7 +823,36 @@ impl Pipeline {
     }
 
     /// 完整缓存可直接复用；只有允许补齐时才下载字幕或续传缺失的翻译批次。
+    /// 配置的源语言没有字幕轨、而视频有其他语言的原声字幕时，改用该语言重走一遍。
     pub(super) async fn prepare_translated_subtitle(
+        &self,
+        job: &Job,
+        meta: &VideoMetadata,
+        work: &Path,
+        redownload_if_missing: bool,
+    ) -> Result<Option<Vec<Cue>>> {
+        let error = match self
+            .prepare_subtitle_in_source_lang(job, meta, work, redownload_if_missing)
+            .await
+        {
+            Err(error) => error,
+            done => return done,
+        };
+        let SourceLanguageDetected(language) = error.downcast()?;
+        self.db.event(
+            Some(&job.id),
+            "info",
+            &format!("字幕源语言识别为 {language}，按该语言翻译"),
+        )?;
+        let mut detected = self.clone();
+        detected.config.translation.source_lang = language;
+        detected.detect_source_lang = false;
+        detected
+            .prepare_subtitle_in_source_lang(job, meta, work, redownload_if_missing)
+            .await
+    }
+
+    async fn prepare_subtitle_in_source_lang(
         &self,
         job: &Job,
         meta: &VideoMetadata,
@@ -901,8 +1004,12 @@ impl Pipeline {
                     .context("字幕轨道查询失败");
             }
         };
-        let Some(track) = select_subtitle_track(&metadata, &self.config.translation.source_lang)
-        else {
+        let configured = select_subtitle_track(&metadata, &self.config.translation.source_lang);
+        let detected = (configured.is_none() && self.detect_source_lang)
+            .then(|| detect_original_track(&metadata, &self.config.translation.target_lang))
+            .flatten();
+        let detected_language = detected.as_ref().map(|(_, language)| language.clone());
+        let Some(track) = configured.or(detected.map(|(track, _)| track)) else {
             stage.finish(
                 "missing",
                 probed.duration_ms,
@@ -952,6 +1059,11 @@ impl Pipeline {
                     probed.peak_rss_kib.max(out.peak_rss_kib),
                     Some(&detail),
                 )?;
+                if let (Some(language), Some(_)) = (detected_language, &found) {
+                    fs::write(work.join(DETECTED_SOURCE_LANG_FILE), &language)
+                        .context("记录识别出的字幕源语言失败")?;
+                    return Err(SourceLanguageDetected(language).into());
+                }
                 Ok(found)
             }
             Err(error) => Err(stage.fail_now(error, probed.peak_rss_kib)).context("字幕下载失败"),
@@ -1437,5 +1549,155 @@ mod tests {
             formats[0].url,
             Some(TrackUrl(std::borrow::Cow::Borrowed(_)))
         ));
+    }
+    #[test]
+    fn original_track_detection_trusts_caption_urls_only() {
+        let detect = |json: &str| {
+            detect_original_track(&parse_subtitle_tracks(json).unwrap(), "zh-CN")
+                .map(|(track, language)| (track.language, track.kind, language))
+        };
+        let asr = |lang: &str| format!(r#"[{{"url":"https://y/api/timedtext?lang={lang}"}}]"#);
+        let translated = r#"[{"url":"https://y/api/timedtext?lang=pt&tlang=en"}]"#;
+        // 原声轨以 URL 不含 tlang 为准，翻译轨再多也不会被选中。
+        assert_eq!(
+            detect(&format!(
+                r#"{{"automatic_captions":{{"en":{translated},"de":{translated},"pt":{0},"pt-orig":{0}}}}}"#,
+                asr("pt")
+            )),
+            Some(("pt-orig".into(), SubtitleTrackKind::Automatic, "pt".into()))
+        );
+        // 同语言的人工字幕优先于语音识别。
+        assert_eq!(
+            detect(&format!(
+                r#"{{"subtitles":{{"en":[{{}}],"ko":[{{}}]}},"automatic_captions":{{"ko":{}}}}}"#,
+                asr("ko")
+            )),
+            Some(("ko".into(), SubtitleTrackKind::Manual, "ko".into()))
+        );
+        // 没有原声轨时只接受唯一的人工字幕；多种人工字幕无法判断原语。
+        assert_eq!(
+            detect(r#"{"subtitles":{"ja":[{}]}}"#),
+            Some(("ja".into(), SubtitleTrackKind::Manual, "ja".into()))
+        );
+        assert_eq!(detect(r#"{"subtitles":{"ja":[{}],"fr":[{}]}}"#), None);
+        // 没有 URL 佐证的自动字幕、以及本来就是目标语言的视频都不处理。
+        assert_eq!(detect(r#"{"automatic_captions":{"de":[{}]}}"#), None);
+        assert_eq!(
+            detect(&format!(
+                r#"{{"automatic_captions":{{"zh-Hans":{}}}}}"#,
+                asr("zh-Hans")
+            )),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn video_in_another_language_is_translated_from_its_own_caption_track() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let meta = crate::pipeline::testing::metadata();
+        let db = crate::db::Database::open(&root.join("state.db")).unwrap();
+        let id = db
+            .create_job(crate::db::NewJob {
+                channel_id: None,
+                video_id: &meta.id,
+                url: &meta.url,
+                title: None,
+                published: None,
+                updated: None,
+                transfer_mode: crate::model::TransferMode::Translated,
+            })
+            .unwrap()
+            .unwrap();
+        let job = db.get_job(&id).unwrap().unwrap();
+        let mut config = Config::default();
+        config.runtime.download_dir = root.join("downloads");
+        let ytdlp = root.join("yt-dlp");
+        fs::write(
+            &ytdlp,
+            format!(
+                r#"#!/bin/sh
+echo "$*" >> '{log}'
+lang=; out=; print=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --print) print=1; shift ;;
+    --sub-langs) lang="$2"; shift ;;
+    -o) out="$2"; shift ;;
+  esac
+  shift
+done
+if [ -n "$print" ]; then
+  printf '%s\n' '{{"subtitles":{{}},"automatic_captions":{{"en":[{{"url":"https://y/api/timedtext?lang=de&tlang=en"}}],"de":[{{"url":"https://y/api/timedtext?lang=de"}}]}}}}'
+  exit 0
+fi
+file=$(printf '%s' "$out" | sed "s/%(language)s.%(ext)s/$lang.vtt/")
+printf 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHallo Welt\n' > "$file"
+"#,
+                log = root.join("ytdlp.log").display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&ytdlp, fs::Permissions::from_mode(0o755)).unwrap();
+        config.youtube.yt_dlp = ytdlp.to_string_lossy().into_owned();
+        let calls = root.join("ai-languages");
+        let recorded = calls.clone();
+        crate::pipeline::testing::mock_ai(&mut config, root, move |request| {
+            use std::io::Write;
+            let payload: serde_json::Value =
+                serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
+            let mut file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&recorded)
+                .unwrap();
+            writeln!(file, "{}:{}", payload["task"], payload["source_lang"]).unwrap();
+            let reply = if payload["task"] == "segment" {
+                let last = payload["tokens"].as_array().unwrap().len() - 1;
+                json!({"ranges":[{"start":0,"end":last}]})
+            } else {
+                json!({"translations":[{"i":0,"text":"你好世界"}]})
+            };
+            (
+                axum::http::StatusCode::OK,
+                crate::pipeline::testing::completion(reply),
+            )
+        })
+        .await;
+        let pipeline = Pipeline::new(config, db);
+        let work = pipeline.config.runtime.download_dir.join(&meta.id);
+
+        let first = pipeline.for_job(&job).unwrap();
+        assert_eq!(first.config.translation.source_lang, "en");
+        let cues = first
+            .prepare_translated_subtitle(&job, &meta, &work, true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cues[0].source, "Hallo Welt");
+        assert_eq!(cues[0].translation.as_deref(), Some("你好世界"));
+        assert_eq!(
+            fs::read_to_string(&calls).unwrap(),
+            "\"segment\":\"de\"\n\"translate\":\"de\"\n"
+        );
+        assert!(work.join("video.de-zh-CN.translated.json").exists());
+
+        // 后续重试和 CC 补交直接沿用识别结果，不再查询字幕轨，也不再调用 AI。
+        let again = pipeline.for_job(&job).unwrap();
+        assert_eq!(again.config.translation.source_lang, "de");
+        again
+            .prepare_translated_subtitle(&job, &meta, &work, true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("ytdlp.log"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        assert_eq!(fs::read_to_string(&calls).unwrap().lines().count(), 2);
     }
 }

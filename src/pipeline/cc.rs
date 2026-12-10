@@ -387,7 +387,7 @@ impl Pipeline {
     ) -> Result<Vec<CcCue>> {
         let work = self.config.runtime.download_dir.join(&meta.id);
         let Some(subtitle) = self
-            .for_channel(job.channel_id)?
+            .for_job(job)?
             .prepare_translated_subtitle(job, meta, &work, redownload_if_missing)
             .await?
         else {

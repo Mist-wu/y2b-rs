@@ -73,6 +73,9 @@ pub struct Pipeline {
     http: reqwest::Client,
     ai_http: reqwest::Client,
     ai_policy: Arc<tokio::sync::OnceCell<ai_prompt::PromptPolicy>>,
+    /// 配置的源语言没有可用字幕轨时，是否改用视频自身的原声字幕语言。只有
+    /// `for_job` 在频道未显式设置语言、且该视频尚未识别过时打开。
+    detect_source_lang: bool,
 }
 
 /// `stage_runs` 行的 RAII 句柄。
@@ -443,6 +446,7 @@ impl Pipeline {
                 .expect("固定封面 HTTP 客户端配置必须有效"),
             ai_http: ai::http_client(),
             ai_policy: Arc::default(),
+            detect_source_lang: false,
         }
     }
 
@@ -498,11 +502,25 @@ impl Pipeline {
         )
     }
 
-    fn for_channel(&self, channel: Option<i64>) -> Result<Self> {
+    /// 确定这条视频的字幕源语言：频道显式设置优先，其次是此前为该视频识别并记在
+    /// 工作目录里的语言，否则用全局配置并允许在找不到字幕轨时自动识别。
+    pub(super) fn for_job(&self, job: &Job) -> Result<Self> {
+        let explicit = job
+            .channel_id
+            .map(|id| self.db.channel(id))
+            .transpose()?
+            .and_then(|channel| channel.source_lang);
+        let work = self.config.runtime.download_dir.join(&job.video_id);
+        let detected = explicit
+            .is_none()
+            .then(|| subtitle_flow::read_detected_source_lang(&work))
+            .flatten();
         let mut pipeline = self.clone();
-        pipeline.config.translation.source_lang = self
-            .db
-            .effective_source_lang(channel, &self.config.translation.source_lang)?;
+        pipeline.detect_source_lang = explicit.is_none() && detected.is_none();
+        pipeline.config.translation.source_lang = match explicit.or(detected) {
+            Some(lang) => lang,
+            None => crate::config::normalize_source_lang(&self.config.translation.source_lang)?,
+        };
         Ok(pipeline)
     }
 
@@ -512,9 +530,7 @@ impl Pipeline {
         }
         let result = self
             .run_with_claim_heartbeat(&job.id, PREPARE_CLAIM_KIND, async {
-                self.for_channel(job.channel_id)?
-                    .prepare_job_inner(&job)
-                    .await
+                self.for_job(&job)?.prepare_job_inner(&job).await
             })
             .await;
         if let Err(e) = &result {
@@ -758,10 +774,12 @@ impl Pipeline {
             let result = self
                 .prepare_translated_subtitle(job, &meta, &work, true)
                 .await;
+            // 本次运行可能刚识别出视频语言；缓存路径和 provenance 以识别后的语言为准。
+            let resolved = self.for_job(job)?.config;
             let (_, translated, provenance_path) =
-                translation_cache_paths(&work, &meta.id, &self.config.translation.source_lang);
+                translation_cache_paths(&work, &meta.id, &resolved.translation.source_lang);
             if translated.exists() {
-                let provenance = expected_translation_provenance(&self.config, &meta.id);
+                let provenance = expected_translation_provenance(&resolved, &meta.id);
                 if let Err(error) = write_translation_provenance(&provenance_path, &provenance) {
                     if result.is_ok() {
                         return Err(error).context("写入翻译缓存 provenance 失败");
