@@ -21,10 +21,6 @@ pub(super) const MAX_DYNAMIC_WIDTH: usize = 120;
 /// 投稿元数据校验失败（如标题宽度超限）时，把原因作为反馈让 AI 重写的最大次数。
 pub(super) const PUBLICATION_FEEDBACK_RETRIES: usize = 2;
 
-pub(super) const MAX_TAG_CHARS: usize = 20;
-
-pub(super) const MAX_TAGS: usize = 4;
-
 pub(super) fn build_publication_payload(
     mode: TransferMode,
     meta: &VideoMetadata,
@@ -146,27 +142,13 @@ pub(super) fn parse_publication_metadata(value: &Value) -> Result<PublicationMet
             .with_context(|| format!("DeepSeek 投稿元数据缺少字符串 {key}"))
     };
     let (title, dynamic) = (text("title")?, text("dynamic")?);
-    let raw_tags = value
-        .get("tags")
-        .and_then(Value::as_array)
-        .context("DeepSeek 投稿元数据缺少数组 tags")?;
-    if raw_tags.is_empty() {
-        bail!("DeepSeek 投稿元数据 tags 为空")
-    }
-    let raw_tags = raw_tags
-        .iter()
-        .map(|tag| {
-            tag.as_str()
-                .map(str::to_string)
-                .context("DeepSeek 投稿元数据 tags 含非字符串项")
-        })
-        .collect::<Result<Vec<_>>>()?;
+    // 标签固定为“荒野乱斗”，AI 即使输出 tags 也忽略。
     // 注意：这里只负责解析，不做内容校验——校验统一由调用方（publish_metadata
     // 重试循环）执行，否则校验错误会走“解析失败”分支而跳过反馈重试。
     Ok(PublicationMetadata {
         title,
         dynamic,
-        tags: sanitize_tags(&raw_tags),
+        tags: fixed_tags(),
         tid: BILIBILI_TID,
         raw_json: value.to_string(),
     })
@@ -225,7 +207,7 @@ pub(super) fn repair_publication_metadata(metadata: &PublicationMetadata) -> Pub
             &sanitize_publication_text(&metadata.dynamic),
             MAX_DYNAMIC_WIDTH,
         ),
-        tags: sanitize_tags(&metadata.tags),
+        tags: fixed_tags(),
         tid: BILIBILI_TID,
         raw_json: metadata.raw_json.clone(),
     }
@@ -278,18 +260,8 @@ pub(super) fn validate_publication_metadata(metadata: &PublicationMetadata) -> R
     if metadata.tid != BILIBILI_TID {
         bail!("投稿分区必须为 {BILIBILI_TID}，实际为 {}", metadata.tid)
     }
-    if metadata.tags.is_empty()
-        || metadata.tags.len() > MAX_TAGS
-        || metadata.tags.first().map(String::as_str) != Some(CORE_TAG)
-    {
-        bail!("投稿标签必须以“{CORE_TAG}”开头且总数为 1～{MAX_TAGS}")
-    }
-    if metadata
-        .tags
-        .iter()
-        .any(|tag| tag.is_empty() || tag.chars().count() > MAX_TAG_CHARS)
-    {
-        bail!("投稿标签为空或超过 {MAX_TAG_CHARS} 字")
+    if metadata.tags != fixed_tags() {
+        bail!("投稿标签只能是“{CORE_TAG}”")
     }
     if has_link_or_hashtag(&metadata.dynamic)
         || ["关注我", "点赞", "投币", "三连", "订阅频道", "转发"]
@@ -400,29 +372,9 @@ fn drop_link_keep_words(token: &str) -> Option<String> {
     (!kept.is_empty()).then(|| kept.to_string())
 }
 
-pub(super) fn sanitize_tags(raw: &[String]) -> Vec<String> {
-    let mut tags = vec![CORE_TAG.to_string()];
-    for tag in raw {
-        let clean = tag
-            .chars()
-            .filter(|ch| !ch.is_control() && !matches!(ch, '#' | '＃' | ',' | '，'))
-            .collect::<String>();
-        let clean = clean
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(MAX_TAG_CHARS)
-            .collect::<String>();
-        if clean.is_empty() || tags.iter().any(|existing| existing == &clean) {
-            continue;
-        }
-        tags.push(clean);
-        if tags.len() == MAX_TAGS {
-            break;
-        }
-    }
-    tags
+/// 所有投稿只打“荒野乱斗”一个标签。
+pub(super) fn fixed_tags() -> Vec<String> {
+    vec![CORE_TAG.to_string()]
 }
 
 pub(super) fn publication_date(meta: &VideoMetadata) -> String {
@@ -621,7 +573,7 @@ mod tests {
             let publication = PublicationMetadata {
                 title: title.into(),
                 dynamic: "--help\n- 动态 = \"原文\"".into(),
-                tags: vec!["-自定义标签".into(), "荒野乱斗".into()],
+                tags: vec!["-自定义标签".into()],
                 tid: BILIBILI_TID,
                 raw_json: String::new(),
             };
@@ -633,7 +585,7 @@ mod tests {
             );
             assert_eq!(
                 parsed.get_one::<String>("tag").unwrap(),
-                "-自定义标签,荒野乱斗"
+                "-自定义标签"
             );
             assert_eq!(parsed.get_one::<String>("copyright").unwrap(), "1");
         }
@@ -656,7 +608,7 @@ mod tests {
         assert_eq!(value("copyright"), "1");
         assert_eq!(value("no-reprint"), "0");
         assert_eq!(value("title"), "2026年最佳排位赛");
-        assert_eq!(value("tag"), "荒野乱斗,排位赛");
+        assert_eq!(value("tag"), "荒野乱斗");
         assert_eq!(value("dynamic"), "最后一局上演极限翻盘。");
         let description = value("desc");
         assert!(description.contains("原标题：Best Ranked Match 2026"));
@@ -666,5 +618,23 @@ mod tests {
         assert!(!description.contains("原发布日期："));
         assert!(description.contains("处理工具：https://github.com/Mist-wu/y2b-rs"));
         assert!(!description.contains("处理方式"));
+    }
+
+    #[test]
+    fn tags_are_always_only_the_core_tag() {
+        let parsed = parse_publication_metadata(&json!({
+            "title": "标题",
+            "dynamic": "动态。",
+        }))
+        .unwrap();
+        assert_eq!(parsed.tags, vec![CORE_TAG.to_string()]);
+
+        let saved = PublicationMetadata {
+            tags: vec![CORE_TAG.into(), "排位赛".into()],
+            ..parsed
+        };
+        assert!(validate_publication_metadata(&saved).is_err());
+        let accepted = accept_saved_publication(&saved).unwrap().unwrap();
+        assert_eq!(accepted.tags, vec![CORE_TAG.to_string()]);
     }
 }
