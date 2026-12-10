@@ -15,7 +15,7 @@ use crate::subtitle::{self, Cue};
 use anyhow::{Context, Result, bail};
 use futures::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -458,10 +458,10 @@ fn is_translated_caption_url(url: &str) -> bool {
 /// - `Some(true)`：至少一个格式 URL 含 `tlang=`，确认是自动翻译轨；
 /// - `Some(false)`：存在格式 URL 且均不含 `tlang=`，确认是原语轨；
 /// - `None`：元数据未提供 URL，交由标签启发式规则判断。
-fn track_translation_signal(formats: &[Value]) -> Option<bool> {
+fn track_translation_signal(formats: &[TrackFormat]) -> Option<bool> {
     let mut saw_url = false;
     for format in formats {
-        let Some(url) = format.get("url").and_then(Value::as_str) else {
+        let Some(TrackUrl(url)) = &format.url else {
             continue;
         };
         saw_url = true;
@@ -472,18 +472,39 @@ fn track_translation_signal(formats: &[Value]) -> Option<bool> {
     saw_url.then_some(false)
 }
 
+/// 一条视频的自动字幕有上百个语言、每个语言若干格式，每个格式带一条数百字节的
+/// URL，整份 JSON 可达数 MiB。URL 只用来判断是否含 `tlang=`，所以直接借用 yt-dlp
+/// 的输出而不逐条复制：解析成通用 JSON 树会产生上万个小分配，释放后留下的堆碎片
+/// 曾让守护进程常驻内存每处理一条视频上涨数 MiB。
+#[derive(Debug, Default, Deserialize)]
+struct TrackFormat<'a> {
+    #[serde(borrow, default)]
+    url: Option<TrackUrl<'a>>,
+}
+
+/// serde 只对直接标注的 `Cow` 字段借用输入，套在 `Option` 里会退回逐条复制。
+#[derive(Debug, Deserialize)]
+struct TrackUrl<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
+
+type TrackMap<'a> = std::collections::BTreeMap<String, Option<Vec<TrackFormat<'a>>>>;
+
+#[derive(Debug, Default, Deserialize)]
+struct SubtitleTracks<'a> {
+    #[serde(borrow, default)]
+    subtitles: Option<TrackMap<'a>>,
+    #[serde(borrow, default)]
+    automatic_captions: Option<TrackMap<'a>>,
+}
+
 fn best_track(
     source: &str,
-    metadata: &Value,
-    field: &str,
+    tracks: Option<&TrackMap>,
     kind: SubtitleTrackKind,
 ) -> Option<SubtitleTrack> {
-    let mut languages = metadata
-        .get(field)?
-        .as_object()?
+    let mut languages = tracks?
         .iter()
         .filter(|(language, formats)| {
-            let Some(formats) = formats.as_array() else {
+            let Some(formats) = formats else {
                 return false;
             };
             if formats.is_empty() {
@@ -508,18 +529,22 @@ fn best_track(
         .map(|language| SubtitleTrack { language, kind })
 }
 
-fn select_subtitle_track(metadata: &Value, source: &str) -> Option<SubtitleTrack> {
-    best_track(source, metadata, "subtitles", SubtitleTrackKind::Manual).or_else(|| {
+fn select_subtitle_track(metadata: &SubtitleTracks, source: &str) -> Option<SubtitleTrack> {
+    best_track(
+        source,
+        metadata.subtitles.as_ref(),
+        SubtitleTrackKind::Manual,
+    )
+    .or_else(|| {
         best_track(
             source,
-            metadata,
-            "automatic_captions",
+            metadata.automatic_captions.as_ref(),
             SubtitleTrackKind::Automatic,
         )
     })
 }
 
-fn parse_subtitle_tracks(stdout: &str) -> Result<Value> {
+fn parse_subtitle_tracks(stdout: &str) -> Result<SubtitleTracks<'_>> {
     let json = stdout
         .lines()
         .rev()
@@ -1390,13 +1415,27 @@ mod tests {
         assert!(args.contains(&"--write-auto-subs".to_string()));
         assert!(!args.contains(&"--write-subs".to_string()));
 
-        let translated_only = serde_json::json!({
-            "subtitles": {},
-            "automatic_captions": {
-                "en-ar": [{}],
-                "en-zh-Hans": [{}]
-            }
-        });
+        let translated_only = parse_subtitle_tracks(
+            r#"{"subtitles":null,"automatic_captions":{"en-ar":[{}],"en-zh-Hans":[{}]}}"#,
+        )
+        .unwrap();
         assert_eq!(select_subtitle_track(&translated_only, "en"), None);
+
+        // 带 URL 时以 `tlang=` 为准：标签看似原语轨的翻译轨被排除，URL 直接借用输入。
+        let with_urls = parse_subtitle_tracks(
+            r#"{"automatic_captions":{"en":[{"ext":"vtt","url":"https://www.youtube.com/api/timedtext?v=x&lang=en"}],"en-orig":[{"url":"https://www.youtube.com/api/timedtext?v=x&lang=fr&tlang=en","name":"n"}],"fr":null}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            select_subtitle_track(&with_urls, "en").unwrap().language,
+            "en"
+        );
+        let formats = with_urls.automatic_captions.as_ref().unwrap()["en"]
+            .as_ref()
+            .unwrap();
+        assert!(matches!(
+            formats[0].url,
+            Some(TrackUrl(std::borrow::Cow::Borrowed(_)))
+        ));
     }
 }
