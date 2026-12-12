@@ -1398,3 +1398,100 @@ fn sparse_database_is_compacted_without_losing_rows() {
     assert_eq!(kept, 1);
     assert_eq!(db.compact_if_sparse().unwrap(), 0);
 }
+
+#[test]
+fn re_enabling_a_channel_moves_its_baseline_to_now() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Database::open(&temp.path().join("re-enable-baseline.db")).unwrap();
+    let id = db
+        .add_channel_with_language(
+            "UCreenable",
+            "re-enable",
+            "https://www.youtube.com/@reenable",
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCreenable",
+            TransferMode::Direct,
+            None,
+        )
+        .unwrap();
+    let old = Utc::now() - chrono::Duration::days(100);
+    db.conn()
+        .execute(
+            "UPDATE channels SET baseline_at=? WHERE id=?",
+            params![format_timestamp(old), id],
+        )
+        .unwrap();
+
+    // 已启用的频道再次 enable 不能挪动基线，否则会漏掉基线和现在之间的新视频。
+    db.set_channel_enabled(id, true).unwrap();
+    let unchanged = db.channel_baseline(id).unwrap().unwrap();
+    assert!((unchanged - old).num_seconds().abs() < 1);
+
+    db.set_channel_enabled(id, false).unwrap();
+    assert!(
+        (db.channel_baseline(id).unwrap().unwrap() - old)
+            .num_seconds()
+            .abs()
+            < 1
+    );
+
+    // 停用期间发布的旧视频不该在重新启用后被当成新视频补搬。
+    let before = Utc::now();
+    db.set_channel_enabled(id, true).unwrap();
+    assert!(db.channel_baseline(id).unwrap().unwrap() >= before - chrono::Duration::seconds(1));
+}
+
+#[test]
+fn disabled_channel_jobs_are_not_uploaded() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Database::open(&temp.path().join("disabled-upload.db")).unwrap();
+    let channel = db
+        .add_channel_with_language(
+            "UCdisabled",
+            "disabled",
+            "https://www.youtube.com/@disabled",
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCdisabled",
+            TransferMode::Direct,
+            None,
+        )
+        .unwrap();
+    let id = db
+        .create_job(NewJob {
+            channel_id: Some(channel),
+            video_id: "disabledvid",
+            url: "https://youtu.be/disabledvid",
+            title: None,
+            published: None,
+            updated: None,
+            transfer_mode: TransferMode::Direct,
+        })
+        .unwrap()
+        .unwrap();
+    stage_prepared_upload(
+        &db,
+        &id,
+        &PreparedUpload::Submission {
+            video_path: "/tmp/disabled.mp4".into(),
+            cover_path: "/tmp/disabled.jpg".into(),
+            mode: TransferMode::Direct,
+            completion_status: JobStatus::Completed,
+        },
+    );
+    assert_eq!(db.next_ready_to_upload_job().unwrap().unwrap().id, id);
+
+    db.set_channel_enabled(channel, false).unwrap();
+    assert!(db.next_ready_to_upload_job().unwrap().is_none());
+
+    // 手动入队、不属于任何频道的任务照常上传。
+    let manual = maintenance_test_job(&db, "manualvid01");
+    stage_prepared_upload(
+        &db,
+        &manual,
+        &PreparedUpload::Submission {
+            video_path: "/tmp/manual.mp4".into(),
+            cover_path: "/tmp/manual.jpg".into(),
+            mode: TransferMode::Direct,
+            completion_status: JobStatus::Completed,
+        },
+    );
+    assert_eq!(db.next_ready_to_upload_job().unwrap().unwrap().id, manual);
+}

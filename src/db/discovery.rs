@@ -300,11 +300,14 @@ impl Database {
             ],
         )
     }
+    /// 停用→启用时把 baseline 挪到现在：停用期间频道发的视频早已过时，
+    /// 不能在恢复后被首轮轮询当成新视频一次性补搬。已启用的频道再次 enable
+    /// 不动 baseline，免得漏掉旧 baseline 之后的视频。
     pub fn set_channel_enabled(&self, id: i64, enabled: bool) -> Result<()> {
         self.update_channel(
             id,
-            "UPDATE channels SET enabled=? WHERE id=?",
-            params![enabled as i64, id],
+            "UPDATE channels SET baseline_at=CASE WHEN ?1=1 AND enabled=0 THEN ?2 ELSE baseline_at END,enabled=?1 WHERE id=?3",
+            params![enabled as i64, format_timestamp(Utc::now()), id],
         )
     }
     pub fn set_channel_transfer_mode(&self, id: i64, transfer_mode: TransferMode) -> Result<()> {

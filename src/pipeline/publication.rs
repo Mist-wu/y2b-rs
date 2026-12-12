@@ -583,10 +583,7 @@ mod tests {
                 parsed.get_one::<String>("dynamic").unwrap(),
                 &publication.dynamic
             );
-            assert_eq!(
-                parsed.get_one::<String>("tag").unwrap(),
-                "-自定义标签"
-            );
+            assert_eq!(parsed.get_one::<String>("tag").unwrap(), "-自定义标签");
             assert_eq!(parsed.get_one::<String>("copyright").unwrap(), "1");
         }
     }

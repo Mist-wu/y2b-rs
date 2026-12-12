@@ -218,12 +218,14 @@ impl Database {
         Ok(())
     }
 
+    /// 停用频道的任务不再上传：停用就是不想要这个频道的稿件，已备好的也一样。
+    /// 手动入队（无 channel_id）的任务不受影响。
     pub fn next_ready_to_upload_job(&self) -> Result<Option<Job>> {
         let (legacy_before, now) = Self::retry_due_params();
         let due = Self::retry_due_clause("updated_at");
         self.job_opt(
             &format!(
-                "SELECT {JOB_COLUMNS} FROM jobs LEFT JOIN channels ON channels.id=jobs.channel_id WHERE (status='ready_to_upload' OR (status='upload_retry_wait' AND ({due}))) AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE singleton=1 AND expires_at>?) ORDER BY CASE channels.priority WHEN 'priority' THEN 1 ELSE 0 END DESC,discovered_at LIMIT 1"
+                "SELECT {JOB_COLUMNS} FROM jobs LEFT JOIN channels ON channels.id=jobs.channel_id WHERE (status='ready_to_upload' OR (status='upload_retry_wait' AND ({due}))) AND (jobs.channel_id IS NULL OR channels.enabled=1) AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE singleton=1 AND expires_at>?) ORDER BY CASE channels.priority WHEN 'priority' THEN 1 ELSE 0 END DESC,discovered_at LIMIT 1"
             ),
             params![legacy_before, &now, &now],
         )
