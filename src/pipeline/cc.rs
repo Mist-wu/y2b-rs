@@ -232,47 +232,28 @@ impl Pipeline {
             .db
             .claim_subtitle_job_now(&job.id)?
             .with_context(|| format!("任务 {} 的字幕正在由其他执行者处理", job.id))?;
-        let result = self
-            .run_with_claim_heartbeat(
-                &job.id,
-                SUBTITLE_CLAIM_KIND,
-                self.backfill_cc_subtitle_for_job(&job, true),
-            )
-            .await;
+        let result = self.backfill_claimed_subtitle(&job).await;
         if result.is_err() && self.db.owns_job_claim(&job.id, SUBTITLE_CLAIM_KIND)? {
             self.db.release_job_claim(&job.id, SUBTITLE_CLAIM_KIND)?;
         }
         result
     }
 
-    /// CC 字幕队列的一次尝试：素材缺失时**重新下载**，而不是只查本地缓存。
-    ///
-    /// 由 `watch` 的字幕 worker 驱动，成功时 `backfill_cc_subtitle_for_job`
-    /// 会把任务置为 `completed`；失败时退避重试，达到上限后再明确耗尽。
-    ///
-    /// 曾经传 `false`，只复用本地翻译缓存。但那个缓存文件只有在 `subtitle_download`
-    /// 成功时才会生成——而真正会走到这条重试路径的任务，恰恰就是当初
-    /// `subtitle_download` 返回 `missing` 的那些，缓存按定义不存在。于是全部
-    /// 16 次重试都在找一个不可能出现的文件，线上两条任务分别空转了 15 次和 16 次。
-    ///
-    /// 真正的瞬时状态在上游：YouTube 的 ASR 字幕生成有延迟，直播回放尤其明显
-    /// （线上那条 `post_live` 任务入队时无字幕轨，一天后 `en-orig`/`en` 都有了）。
-    /// 这恰恰是最值得重试的情况，却是唯一重试不到的。
-    ///
-    /// 成本可控：上游仍然没有字幕时 `segment_uncached` 直接返回 None，只花一次
-    /// 字幕探测（线上均值约 9 秒），不会触发分句和翻译；一旦拿到字幕则做一次
-    /// 完整流程并写入缓存，后续重试复用缓存。
+    /// 手动和自动补交共用领取心跳。缺少缓存时重新探测上游，等待延迟生成的字幕轨。
+    async fn backfill_claimed_subtitle(&self, job: &Job) -> Result<String> {
+        self.run_with_claim_heartbeat(
+            &job.id,
+            SUBTITLE_CLAIM_KIND,
+            self.backfill_cc_subtitle_for_job(job),
+        )
+        .await
+    }
+
     pub async fn submit_pending_subtitle(&self, job: Job) -> Result<()> {
         if !self.db.owns_job_claim(&job.id, SUBTITLE_CLAIM_KIND)? {
             bail!("任务 {} 没有当前进程持有的字幕领取权", job.id)
         }
-        let result = self
-            .run_with_claim_heartbeat(
-                &job.id,
-                SUBTITLE_CLAIM_KIND,
-                self.backfill_cc_subtitle_for_job(&job, true),
-            )
-            .await;
+        let result = self.backfill_claimed_subtitle(&job).await;
         match result {
             Ok(message) => {
                 tracing::info!(job_id = %job.id, "{message}");
@@ -383,12 +364,11 @@ impl Pipeline {
         job: &Job,
         meta: &VideoMetadata,
         duration: f64,
-        redownload_if_missing: bool,
     ) -> Result<Vec<CcCue>> {
         let work = self.config.runtime.download_dir.join(&meta.id);
         let Some(subtitle) = self
             .for_job(job)?
-            .prepare_translated_subtitle(job, meta, &work, redownload_if_missing)
+            .prepare_translated_subtitle(job, meta, &work)
             .await?
         else {
             let bvid = job.bvid.as_deref().unwrap_or_default();
@@ -418,11 +398,7 @@ impl Pipeline {
         CcSubmissionUncertainError { detail }.into()
     }
 
-    pub(super) async fn backfill_cc_subtitle_for_job(
-        &self,
-        job: &Job,
-        redownload_if_missing: bool,
-    ) -> Result<String> {
+    async fn backfill_cc_subtitle_for_job(&self, job: &Job) -> Result<String> {
         let bvid = job.bvid.as_deref().unwrap_or_default();
         if bvid.is_empty() {
             bail!("任务 {} 没有 BVID", job.id)
@@ -451,22 +427,7 @@ impl Pipeline {
                 // 个别早期任务未持久化来源元数据：用 job 自身的 video_id/url 兜底。
                 id: job.video_id.clone(),
                 url: job.url.clone(),
-                title: String::new(),
-                description: None,
-                uploader: None,
-                youtube_published_at: None,
-                upload_date: None,
-                channel: None,
-                channel_id: None,
-                timestamp: None,
-                duration: None,
-                width: None,
-                height: None,
-                fps: None,
-                thumbnail_url: None,
-                webpage_url: None,
-                live_status: None,
-                default_audio_language: None,
+                ..VideoMetadata::default()
             });
         let client =
             bilibili_api::BiliSubtitleClient::from_cookies_file(&self.config.bilibili.cookies)?;
@@ -495,9 +456,7 @@ impl Pipeline {
         if let Some(attempt) = blocking_attempt {
             return Err(uncertain_attempt_error(&attempt, "平台当前未返回 zh 字幕"));
         }
-        let cc_cues = self
-            .prepare_cc_cues(job, &meta, view.duration, redownload_if_missing)
-            .await?;
+        let cc_cues = self.prepare_cc_cues(job, &meta, view.duration).await?;
         let attempt_id = match self.db.begin_subtitle_attempt(&job.id, bvid)? {
             SubtitleAttemptDecision::Submit(attempt_id) => attempt_id,
             SubtitleAttemptDecision::QueryOnly(attempt) => {
@@ -630,33 +589,18 @@ mod tests {
         subtitle::save_json(&[cue(0, "First"), cue(1, "Second")], &segmented).unwrap();
         fs::write(directory.path().join("fail-second"), "").unwrap();
 
-        assert!(
-            pipeline
-                .prepare_cc_cues(&job, &meta, 10.0, true)
-                .await
-                .is_err()
-        );
+        assert!(pipeline.prepare_cc_cues(&job, &meta, 10.0).await.is_err());
         let partial = subtitle::load_json(&translated).unwrap();
         assert_eq!(partial[0].translation.as_deref(), Some("第一句"));
         assert_eq!(partial[1].translation, None);
-        // 缓存模式不能把第一批的子集交给投稿路径，也不能继续请求 AI。
-        let missing = pipeline
-            .prepare_cc_cues(&job, &meta, 10.0, false)
-            .await
-            .unwrap_err();
-        assert!(is_missing_subtitle_material(&missing));
-
         fs::remove_file(directory.path().join("fail-second")).unwrap();
-        let ready = pipeline
-            .prepare_cc_cues(&job, &meta, 10.0, true)
-            .await
-            .unwrap();
+        let ready = pipeline.prepare_cc_cues(&job, &meta, 10.0).await.unwrap();
         assert_eq!(ready.len(), 2);
         assert_eq!(ready[0].content, "第一句");
         assert_eq!(ready[1].content, "第二句");
         // 主准备入口也应复用同一份完整结果，不再次翻译。
         let prepared = pipeline
-            .prepare_translated_subtitle(&job, &meta, &work, true)
+            .prepare_translated_subtitle(&job, &meta, &work)
             .await
             .unwrap()
             .unwrap();

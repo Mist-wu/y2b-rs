@@ -170,7 +170,7 @@ pub struct StageRun {
     pub detail: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AiUsage {
     pub input: i64,
     pub output: i64,
@@ -206,7 +206,7 @@ pub enum PreparedUpload {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VideoMetadata {
     pub id: String,
     pub url: String,

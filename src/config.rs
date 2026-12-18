@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 pub const AI_PROVIDER: &str = "deepseek";
 pub const AI_MODEL: &str = "deepseek-flash";
 /// 翻译与其他 AI 阶段保持相同模型。
-pub const AI_TRANSLATION_MODEL: &str = "deepseek-flash";
+pub const AI_TRANSLATION_MODEL: &str = AI_MODEL;
 pub const AI_THINKING: &str = "off";
 const MAX_TRANSLATION_BATCH_RETRIES: usize = 10;
 

@@ -8,10 +8,8 @@ use crate::db::download_repair::{DownloadStage, RepairKind};
 use crate::db::{Database, PREPARE_CLAIM_KIND};
 use crate::model::{Job, JobStatus, PreparedUpload, TransferMode, VideoMetadata};
 use crate::monitor::{
-    Monitor, exceeds_duration_limit, is_live_content_pending, run_ytdlp, ytdlp_command,
-};
-use crate::monitor::{
-    YoutubeDownloadError, is_permanently_unavailable_source, note_youtube_failure,
+    Monitor, YoutubeDownloadError, exceeds_duration_limit, is_live_content_pending,
+    is_permanently_unavailable_source, note_youtube_failure, run_ytdlp, ytdlp_command,
 };
 use crate::process::run_monitored;
 use anyhow::{Context, Result, bail};
@@ -773,9 +771,7 @@ impl Pipeline {
         self.validate_subtitle_caches(&job.id, &meta.id, &work)?;
         let video_fut = self.download_video(&job.id, &job.url, &meta, &work);
         let subtitle_fut = async {
-            let result = self
-                .prepare_translated_subtitle(job, &meta, &work, true)
-                .await;
+            let result = self.prepare_translated_subtitle(job, &meta, &work).await;
             // 本次运行可能刚识别出视频语言；缓存路径和 provenance 以识别后的语言为准。
             let resolved = self.for_job(job)?.config;
             let (_, translated, provenance_path) =

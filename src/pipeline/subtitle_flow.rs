@@ -821,19 +821,15 @@ impl Pipeline {
         Ok(())
     }
 
-    /// 完整缓存可直接复用；只有允许补齐时才下载字幕或续传缺失的翻译批次。
+    /// 复用完整缓存，缺失时下载字幕或续传翻译批次。
     /// 配置的源语言没有字幕轨、而视频有其他语言的原声字幕时，改用该语言重走一遍。
     pub(super) async fn prepare_translated_subtitle(
         &self,
         job: &Job,
         meta: &VideoMetadata,
         work: &Path,
-        redownload_if_missing: bool,
     ) -> Result<Option<Vec<Cue>>> {
-        let error = match self
-            .prepare_subtitle_in_source_lang(job, meta, work, redownload_if_missing)
-            .await
-        {
+        let error = match self.prepare_subtitle_in_source_lang(job, meta, work).await {
             Err(error) => error,
             done => return done,
         };
@@ -847,7 +843,7 @@ impl Pipeline {
         detected.config.translation.source_lang = language;
         detected.detect_source_lang = false;
         detected
-            .prepare_subtitle_in_source_lang(job, meta, work, redownload_if_missing)
+            .prepare_subtitle_in_source_lang(job, meta, work)
             .await
     }
 
@@ -856,7 +852,6 @@ impl Pipeline {
         job: &Job,
         meta: &VideoMetadata,
         work: &Path,
-        redownload_if_missing: bool,
     ) -> Result<Option<Vec<Cue>>> {
         let (segmented, translated, _) =
             translation_cache_paths(work, &meta.id, &self.config.translation.source_lang);
@@ -892,9 +887,6 @@ impl Pipeline {
                 return Ok(Some(cached));
             }
             Ok(Some(partial)) => {
-                if !redownload_if_missing {
-                    return Ok(None);
-                }
                 let completed = partial
                     .iter()
                     .filter(|cue| cue.translation.is_some())
@@ -913,9 +905,6 @@ impl Pipeline {
                 cached
             }
         };
-        if !redownload_if_missing {
-            return Ok(None);
-        }
         let mut cues = match cues {
             Some(cues) => cues,
             None => {
@@ -1076,7 +1065,6 @@ impl Pipeline {
         let estimated_bytes = estimate_segment_argument_bytes(cues);
         let mut ranges = Vec::new();
         let mut duration = 0;
-        let mut peak = 0;
         let mut calls = 0;
         let fits_tokens = estimated <= budget && estimated_bytes <= AI_MAX_PAYLOAD_BYTES;
         let fits_window = fits_tokens && cues.len() <= self.config.ai.segment_max_cues;
@@ -1089,13 +1077,12 @@ impl Pipeline {
             let batch = self
                 .segment_batch(job_id, stage.id(), cues, 0, cues.len().saturating_sub(1))
                 .await;
-            let (local, elapsed, rss) = match batch {
+            let (local, elapsed) = match batch {
                 Ok(result) => result,
                 Err(error) => return Err(stage.fail_now(error, 0)),
             };
             ranges = local;
             duration += elapsed;
-            peak = peak.max(rss);
             calls = 1;
         } else {
             let overlap = self.config.ai.segment_overlap_cues;
@@ -1123,9 +1110,9 @@ impl Pipeline {
                         preferred_end - window_start,
                     )
                     .await;
-                let (local, elapsed, rss) = match batch {
+                let (local, elapsed) = match batch {
                     Ok(result) => result,
-                    Err(error) => return Err(stage.fail_now(error, peak)),
+                    Err(error) => return Err(stage.fail_now(error, 0)),
                 };
                 let chosen_end = if has_more {
                     choose_adaptive_boundary(
@@ -1141,7 +1128,6 @@ impl Pipeline {
                 append_core_ranges(&mut ranges, &local, window_start, cursor, chosen_end)?;
                 cursor = chosen_end + 1;
                 duration += elapsed;
-                peak = peak.max(rss);
                 calls += 1;
             }
         }
@@ -1155,7 +1141,7 @@ impl Pipeline {
         stage.finish(
             "completed",
             duration,
-            peak,
+            0,
             Some(&format!(
                 "{} -> {} cues; mode={}; estimated_tokens={estimated}; estimated_bytes={estimated_bytes}; calls={calls}; hard_splits={hard_splits}; orphan_merges={orphan_merges}",
                 cues.len(),
@@ -1173,7 +1159,7 @@ impl Pipeline {
         cues: &[Cue],
         core_start: usize,
         preferred_end: usize,
-    ) -> Result<(Vec<(usize, usize)>, i64, u64)> {
+    ) -> Result<(Vec<(usize, usize)>, i64)> {
         let payload = json!({
             "task":"segment",
             "source_lang":self.config.translation.source_lang,
@@ -1188,43 +1174,27 @@ impl Pipeline {
         });
         // 分句输出偶发 JSON 截断（deepseek 输出限制），失败时复用翻译的重试次数退避重试。
         let attempts = self.config.ai.translation_batch_retries.saturating_add(1);
-        let mut last_error = None;
-        let mut result = None;
-        for attempt in 1..=attempts {
-            let r = self.call_ai(job_id, stage, payload.clone()).await;
-            match r {
-                Ok(r) => match parse_ranges(&r.value).and_then(|local| {
-                    validate_ranges_cover(cues.len(), &local)?;
-                    Ok(local)
-                }) {
-                    Ok(local) => {
-                        result = Some((r, local));
-                        break;
-                    }
-                    Err(error) => last_error = Some(error),
-                },
-                Err(error) if is_ai_global_fault(&error) => return Err(error),
-                Err(error) => last_error = Some(error),
+        let mut attempt = 1;
+        loop {
+            let result = self.call_ai(job_id, stage, &payload).await.and_then(|r| {
+                let ranges = parse_ranges(&r.value)?;
+                validate_ranges_cover(cues.len(), &ranges)?;
+                Ok((ranges, r.duration_ms))
+            });
+            let Err(error) = result else { return result };
+            if attempt >= attempts || is_ai_global_fault(&error) {
+                return Err(error);
             }
-            if attempt < attempts {
-                self.db.event(
-                    Some(job_id),
-                    "warn",
-                    &format!(
-                        "分句窗口 {}..{} 第 {attempt}/{attempts} 次失败: {}",
-                        core_start,
-                        preferred_end,
-                        last_error.as_ref().expect("分句重试前必有错误")
-                    ),
-                )?;
-                ai_retry_backoff(attempt).await;
-            }
+            self.db.event(
+                Some(job_id),
+                "warn",
+                &format!(
+                    "分句窗口 {core_start}..{preferred_end} 第 {attempt}/{attempts} 次失败: {error}"
+                ),
+            )?;
+            ai_retry_backoff(attempt).await;
+            attempt += 1;
         }
-        let (r, local) = result.ok_or_else(|| {
-            last_error
-                .unwrap_or_else(|| anyhow::anyhow!("分句窗口 {core_start}..{preferred_end} 失败"))
-        })?;
-        Ok((local, r.output.duration_ms, r.output.peak_rss_kib))
     }
 
     pub(super) async fn translate(
@@ -1268,26 +1238,20 @@ impl Pipeline {
             })
             .buffer_unordered(concurrency);
         let mut aggregate_call_ms = 0;
-        let mut peak = 0;
         let mut checkpointed_batches = reused_batches;
         let mut failure = None;
         while let Some(result) = results.next().await {
-            let (start, local, duration_ms, peak_rss_kib) = match result {
+            let (global, duration_ms) = match result {
                 Ok(result) => result,
                 Err(error) => {
                     failure = Some(error);
                     break;
                 }
             };
-            let global = local
-                .into_iter()
-                .map(|(index, translation)| (index + start, translation))
-                .collect::<Vec<_>>();
             subtitle::apply_translations(cues, &global)?;
             subtitle::save_json(cues, checkpoint)?;
             checkpointed_batches += 1;
             aggregate_call_ms += duration_ms;
-            peak = peak.max(peak_rss_kib);
         }
         // 先释放流，取消仍在飞的 DeepSeek 调用，再收尾阶段行。
         drop(results);
@@ -1295,12 +1259,12 @@ impl Pipeline {
         if let Some(error) = failure {
             let detail = format!("checkpointed={checkpointed_batches}/{}", batches.len());
             let error = error.context(detail);
-            return Err(stage.fail(error, wall_duration_ms, peak));
+            return Err(stage.fail(error, wall_duration_ms, 0));
         }
         stage.finish(
             "completed",
             wall_duration_ms,
-            peak,
+            0,
             Some(&format!(
                 "{} cues; mode={}; estimated_tokens={estimated}; calls={}; reused_batches={reused_batches}; concurrency={concurrency}; aggregate_call_ms={aggregate_call_ms}",
                 cues.len(),
@@ -1317,148 +1281,82 @@ impl Pipeline {
         stage: i64,
         start: usize,
         chunk: &[Cue],
-    ) -> Result<(usize, Vec<(usize, String)>, i64, u64)> {
+    ) -> Result<(Vec<(usize, String)>, i64)> {
         let items = chunk
             .iter()
             .enumerate()
             .map(|(i, cue)| json!({"i":i,"text":cue.source}))
             .collect::<Vec<_>>();
-        let payload = json!({
+        let mut payload = json!({
             "task":"translate",
             "source_lang":self.config.translation.source_lang,
             "target_lang":self.config.translation.target_lang,
             "items":items
         });
-        // 每次尝试都会带上不同的 feedback；call_ai 在调用边界统一登记审计行。
         let attempts = self.config.ai.translation_batch_retries.saturating_add(1);
-        let mut aggregate_duration_ms = 0;
-        let mut peak_rss_kib = 0;
-        let mut last_error = None;
-        let mut feedback: Option<String> = None;
+        let mut elapsed = 0;
         let range = format!("{}..{}", start, start + chunk.len());
 
         for attempt in 1..=attempts {
-            let mut call_payload = payload.clone();
-            if let Some(message) = &feedback {
-                call_payload["feedback"] = json!(message);
-            }
-            match self.call_ai(job_id, stage, call_payload).await {
+            let error = match self.call_ai(job_id, stage, &payload).await {
                 Ok(result) => {
-                    aggregate_duration_ms += result.output.duration_ms;
-                    peak_rss_kib = peak_rss_kib.max(result.output.peak_rss_kib);
-                    match parse_translations(&result.value).and_then(|translations| {
-                        validate_translation_indexes(chunk.len(), &translations)?;
-                        Ok(translations)
-                    }) {
-                        Ok(translations) => {
-                            return Ok((start, translations, aggregate_duration_ms, peak_rss_kib));
+                    elapsed += result.duration_ms;
+                    let checked = parse_translations(&result.value).and_then(|mut rows| {
+                        validate_translation_indexes(chunk.len(), &rows)?;
+                        // 只在校验局部索引后转换一次。拆批和并发完成顺序都不再影响索引。
+                        for (index, _) in &mut rows {
+                            *index += start;
                         }
-                        Err(error) => {
-                            let error_message = error.to_string();
-                            last_error = Some(error);
-                            // 输出结构无效时原样重试大概率再次失败：先带反馈让 AI 修正格式；
-                            // 反馈仍无效则减半拆分重试，定位问题批次，避免整批 token 白烧。
-                            if attempt < attempts {
-                                feedback = Some(format!(
-                                    "上一轮输出未通过解析：{error_message}。请只输出符合要求的 JSON：translations 数组必须按输入顺序包含每个 i 恰好一次，不要输出解释、Markdown 或额外字段。"
-                                ));
-                                self.db.event(
-                                    Some(job_id),
-                                    "warn",
-                                    &format!(
-                                        "翻译批次 {range} 输出无效，带反馈重试: {error_message}"
-                                    ),
-                                )?;
-                                continue;
-                            }
-                            if chunk.len() > 1 {
-                                return self
-                                    .split_translation_batch(
-                                        job_id,
-                                        stage,
-                                        start,
-                                        chunk,
-                                        aggregate_duration_ms,
-                                        peak_rss_kib,
-                                    )
-                                    .await;
-                            }
+                        Ok(rows)
+                    });
+                    match checked {
+                        Ok(rows) => return Ok((rows, elapsed)),
+                        Err(error) if attempt < attempts => {
+                            payload["feedback"] = json!(format!(
+                                "上一轮输出未通过解析：{error}。请只输出符合要求的 JSON：translations 数组必须按输入顺序包含每个 i 恰好一次，不要输出解释、Markdown 或额外字段。"
+                            ));
+                            self.db.event(
+                                Some(job_id),
+                                "warn",
+                                &format!("翻译批次 {range} 输出无效，带反馈重试: {error}"),
+                            )?;
+                            continue;
                         }
+                        Err(error) => error,
                     }
                 }
                 Err(error) if is_ai_global_fault(&error) => return Err(error),
-                Err(error) => last_error = Some(error),
-            }
-
-            let error = last_error
-                .as_ref()
-                .expect("translation retry must retain the preceding error");
-            self.db.event(
-                Some(job_id),
-                if attempt < attempts { "warn" } else { "error" },
-                &format!("翻译批次 {range} 第 {attempt}/{attempts} 次失败: {error}"),
-            )?;
+                Err(error) => error,
+            };
             if attempt < attempts {
-                // 指数退避对偶发故障收敛，同时限制上游 API 压力。
+                self.db.event(
+                    Some(job_id),
+                    "warn",
+                    &format!("翻译批次 {range} 第 {attempt}/{attempts} 次失败: {error}"),
+                )?;
                 ai_retry_backoff(attempt).await;
+            } else if chunk.len() <= 1 {
+                self.db.event(
+                    Some(job_id),
+                    "error",
+                    &format!("翻译批次 {range} 第 {attempt}/{attempts} 次失败: {error}"),
+                )?;
+                return Err(error.context(format!("翻译批次 {range} 在 {attempts} 次尝试后失败")));
             }
         }
-
-        // 重试耗尽仍失败：对可拆批次降半重试（缩小请求面定位问题），
-        // 而不是让整个批次（可能 50-100 条）白烧后直接失败。
-        if chunk.len() > 1 {
-            self.db.event(
-                Some(job_id),
-                "warn",
-                &format!("翻译批次 {range} 重试耗尽，自动降半重试"),
-            )?;
-            return self
-                .split_translation_batch(
-                    job_id,
-                    stage,
-                    start,
-                    chunk,
-                    aggregate_duration_ms,
-                    peak_rss_kib,
-                )
-                .await;
-        }
-
-        Err(last_error
-            .expect("translation retry loop must run at least once")
-            .context(format!("翻译批次 {range} 在 {attempts} 次尝试后失败")))
-    }
-
-    /// 把翻译批次拆成左右两半分别重试，合并结果；用于结构无效或持续失败定位问题。
-    pub(super) async fn split_translation_batch(
-        &self,
-        job_id: &str,
-        stage: i64,
-        start: usize,
-        chunk: &[Cue],
-        aggregate_duration_ms: i64,
-        peak_rss_kib: u64,
-    ) -> Result<(usize, Vec<(usize, String)>, i64, u64)> {
-        let mid = chunk.len() / 2;
-        let (left, right) = chunk.split_at(mid);
-        let (_, left_result, left_ms, left_peak) =
+        self.db.event(
+            Some(job_id),
+            "warn",
+            &format!("翻译批次 {range} 重试耗尽，自动降半重试"),
+        )?;
+        let (left, right) = chunk.split_at(chunk.len() / 2);
+        let (mut rows, left_ms) =
             Box::pin(self.translate_batch_with_retry(job_id, stage, start, left)).await?;
-        let (_, right_result, right_ms, right_peak) =
-            Box::pin(self.translate_batch_with_retry(job_id, stage, start + mid, right)).await?;
-        let merged = left_result
-            .into_iter()
-            .chain(
-                right_result
-                    .into_iter()
-                    .map(|(index, text)| (index + mid, text)),
-            )
-            .collect::<Vec<_>>();
-        Ok((
-            start,
-            merged,
-            aggregate_duration_ms + left_ms + right_ms,
-            peak_rss_kib.max(left_peak).max(right_peak),
-        ))
+        let (rest, right_ms) =
+            Box::pin(self.translate_batch_with_retry(job_id, stage, start + left.len(), right))
+                .await?;
+        rows.extend(rest);
+        Ok((rows, elapsed + left_ms + right_ms))
     }
 }
 
@@ -1591,6 +1489,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nested_translation_splits_preserve_absolute_cue_indexes() -> Result<()> {
+        use crate::pipeline::testing::{completion, mock_ai};
+        let dir = tempfile::tempdir()?;
+        let db = crate::Database::open(&dir.path().join("state.db"))?;
+        let id = db
+            .create_job(crate::NewJob {
+                video_id: "split",
+                channel_id: None,
+                url: "test",
+                title: None,
+                published: None,
+                updated: None,
+                transfer_mode: crate::model::TransferMode::Translated,
+            })?
+            .unwrap();
+        let mut config = Config::default();
+        config.ai.translation_batch_retries = 1;
+        mock_ai(&mut config, dir.path(), |request| {
+            let payload: serde_json::Value =
+                serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
+            let items = payload["items"].as_array().unwrap();
+            // 强制拆到单句，并要求带上结构错误反馈才成功。
+            let translations = if items.len() == 1 && payload["feedback"].is_string() {
+                json!([{"i":0,"text":items[0]["text"]}])
+            } else {
+                json!([])
+            };
+            (
+                axum::http::StatusCode::OK,
+                completion(json!({"translations":translations})),
+            )
+        })
+        .await;
+        let pipeline = Pipeline::new(config, db);
+        let stage = pipeline.ai_stage(&id, "translation", &pipeline.config.ai.model)?;
+        let cues = [cue(0, "甲"), cue(1, "乙"), cue(2, "丙")];
+        let (rows, _) = pipeline
+            .translate_batch_with_retry(&id, stage.id(), 7, &cues)
+            .await?;
+        assert_eq!(rows, [(7, "甲".into()), (8, "乙".into()), (9, "丙".into())]);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn video_in_another_language_is_translated_from_its_own_caption_track() {
         use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
@@ -1670,7 +1612,7 @@ printf 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHallo Welt\n' > "$file"
         let first = pipeline.for_job(&job).unwrap();
         assert_eq!(first.config.translation.source_lang, "en");
         let cues = first
-            .prepare_translated_subtitle(&job, &meta, &work, true)
+            .prepare_translated_subtitle(&job, &meta, &work)
             .await
             .unwrap()
             .unwrap();
@@ -1686,7 +1628,7 @@ printf 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHallo Welt\n' > "$file"
         let again = pipeline.for_job(&job).unwrap();
         assert_eq!(again.config.translation.source_lang, "de");
         again
-            .prepare_translated_subtitle(&job, &meta, &work, true)
+            .prepare_translated_subtitle(&job, &meta, &work)
             .await
             .unwrap()
             .unwrap();

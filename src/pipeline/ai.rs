@@ -10,14 +10,7 @@ use thiserror::Error;
 #[derive(Debug)]
 pub(super) struct AiResult {
     pub(super) value: Value,
-    pub(super) output: AiCallMetrics,
-}
-
-#[derive(Debug)]
-pub(super) struct AiCallMetrics {
     pub(super) duration_ms: i64,
-    // HTTP 没有可独立测量的子进程 RSS；0 表示不适用，不是进程实际内存。
-    pub(super) peak_rss_kib: u64,
 }
 
 pub(super) const AI_PROMPT_OVERHEAD_TOKENS: usize = 2_048;
@@ -161,26 +154,6 @@ struct AiCallGuard {
 }
 
 impl AiCallGuard {
-    #[allow(clippy::too_many_arguments)]
-    fn begin(
-        db: &Database,
-        job_id: &str,
-        stage_id: i64,
-        task: &str,
-        provider: &str,
-        model: &str,
-        thinking: &str,
-        input_json: &str,
-    ) -> Result<Self> {
-        Ok(Self {
-            db: db.clone(),
-            id: db.begin_ai_call(
-                job_id, stage_id, task, provider, model, thinking, input_json,
-            )?,
-            finished: false,
-        })
-    }
-
     fn finish(
         &mut self,
         status: &str,
@@ -306,7 +279,7 @@ impl Pipeline {
         &self,
         job_id: &str,
         stage_id: i64,
-        payload: Value,
+        payload: &Value,
     ) -> Result<AiResult> {
         let task = payload
             .get("task")
@@ -339,18 +312,21 @@ impl Pipeline {
             "max_tokens": self.config.ai.max_output_tokens,
             "stream": false
         });
-        let mut audit = AiCallGuard::begin(
-            &self.db,
-            job_id,
-            stage_id,
-            task,
-            &self.config.ai.provider,
-            model,
-            &self.config.ai.thinking,
-            &input_json,
-        )?;
+        let mut audit = AiCallGuard {
+            db: self.db.clone(),
+            id: self.db.begin_ai_call(
+                job_id,
+                stage_id,
+                task,
+                &self.config.ai.provider,
+                model,
+                &self.config.ai.thinking,
+                &input_json,
+            )?,
+            finished: false,
+        };
         let started = Instant::now();
-        let mut usage = empty_usage();
+        let mut usage = AiUsage::default();
         let mut raw_text = None;
         let mut status = "request_error";
         let result: Result<Value> = async {
@@ -397,10 +373,7 @@ impl Pipeline {
                 audit.finish("success", &usage, elapsed, Some(&value.to_string()), None)?;
                 Ok(AiResult {
                     value,
-                    output: AiCallMetrics {
-                        duration_ms: elapsed,
-                        peak_rss_kib: 0,
-                    },
+                    duration_ms: elapsed,
                 })
             }
             Err(error) => {
@@ -424,10 +397,6 @@ impl Pipeline {
         }
         Ok(safe)
     }
-}
-
-fn empty_usage() -> AiUsage {
-    parse_usage(&Value::Null)
 }
 
 #[cfg(test)]
@@ -495,13 +464,13 @@ mod tests {
             .unwrap();
         let pipeline = Pipeline::new(config, db.clone());
         let result = pipeline
-            .call_ai(&job, stage, json!({"task":"segment"}))
+            .call_ai(&job, stage, &json!({"task":"segment"}))
             .await
             .unwrap();
         assert_eq!(parse_ranges(&result.value).unwrap(), [(0, 1)]);
         for task in ["truncated", "invalid", "unauthorized", "balance"] {
             let error = pipeline
-                .call_ai(&job, stage, json!({"task":task}))
+                .call_ai(&job, stage, &json!({"task":task}))
                 .await
                 .unwrap_err();
             assert_eq!(

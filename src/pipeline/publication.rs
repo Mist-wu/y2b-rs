@@ -480,14 +480,14 @@ impl Pipeline {
                     0,
                 ));
             }
-            let r = match self.call_ai(job_id, stage.id(), payload).await {
+            let r = match self.call_ai(job_id, stage.id(), &payload).await {
                 Ok(result) => result,
                 Err(error) => return Err(stage.fail_now(error, 0)),
             };
-            let (duration_ms, peak_rss_kib) = (r.output.duration_ms, r.output.peak_rss_kib);
+            let duration_ms = r.duration_ms;
             let metadata = match parse_publication_metadata(&r.value) {
                 Ok(metadata) => metadata,
-                Err(error) => return Err(stage.fail(error, duration_ms, peak_rss_kib)),
+                Err(error) => return Err(stage.fail(error, duration_ms, 0)),
             };
             let (metadata, detail) = if let Err(error) = validate_publication_metadata(&metadata) {
                 if attempt < PUBLICATION_FEEDBACK_RETRIES {
@@ -503,7 +503,7 @@ impl Pipeline {
                     return Err(stage.fail(
                         repair_error.context(format!("AI 最终输出校验失败: {error}")),
                         duration_ms,
-                        peak_rss_kib,
+                        0,
                     ));
                 }
                 let detail = format!("{} 次 AI 尝试后由确定性清洗通过校验", attempt + 1);
@@ -513,9 +513,9 @@ impl Pipeline {
                 (metadata, detail)
             };
             if let Err(error) = self.db.save_publication_metadata(job_id, &metadata) {
-                return Err(stage.fail(error, duration_ms, peak_rss_kib));
+                return Err(stage.fail(error, duration_ms, 0));
             }
-            stage.finish("completed", duration_ms, peak_rss_kib, Some(&detail))?;
+            stage.finish("completed", duration_ms, 0, Some(&detail))?;
             return Ok(metadata);
         }
         unreachable!("publish_metadata 重试循环必须收敛")
