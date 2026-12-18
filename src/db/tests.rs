@@ -1551,3 +1551,30 @@ fn v27_removes_legacy_blocks_without_requeuing_paused_or_seen_videos() -> Result
     assert!(db.begin_prepared_upload(&manual)?.is_some());
     Ok(())
 }
+
+#[test]
+fn quota_reads_do_not_write_or_silently_reset_corrupt_state() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Database::open(&dir.path().join("quota.db"))?;
+    let now = Utc::now();
+    let day = chrono::Duration::days(1);
+    let quota = |units| db.consume_discovery_quota(units, 10, now, now + day);
+    assert_eq!(quota(3)?.used, 3);
+    let changes = db.conn().total_changes();
+    assert_eq!(quota(0)?.used, 3);
+    assert!(!quota(8)?.allowed);
+    assert_eq!(db.conn().total_changes(), changes);
+    assert_eq!(quota(1)?.used, 4);
+    assert_eq!(db.conn().total_changes(), changes + 1);
+    db.exhaust_discovery_quota(10, now, now + day)?;
+    assert!(!quota(1)?.allowed);
+    let tomorrow = || db.consume_discovery_quota(0, 10, now + day, now + day * 2);
+    assert_eq!(tomorrow()?.used, 0);
+    for key in ["quota_used_today", "quota_reset_at"] {
+        let original = db.get_discovery_state(key)?.unwrap();
+        db.set_discovery_state(key, "broken")?;
+        assert!(tomorrow().unwrap_err().to_string().contains(key));
+        db.set_discovery_state(key, &original)?;
+    }
+    Ok(())
+}

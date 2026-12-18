@@ -397,40 +397,22 @@ impl Database {
     ) -> Result<DiscoveryQuota> {
         let mut c = self.conn();
         let tx = c.transaction()?;
-        let raw_used = discovery_state_value(&tx, "quota_used_today")?;
-        let raw_reset = discovery_state_value(&tx, "quota_reset_at")?;
-        let stored_reset = match raw_reset.as_deref() {
-            Some(value) => match DateTime::parse_from_rfc3339(value) {
-                Ok(reset_at) => Some(reset_at.with_timezone(&Utc)),
-                Err(error) => {
-                    tracing::warn!(
-                        key = "quota_reset_at",
-                        value,
-                        error = %error,
-                        "发现配额状态损坏，拒绝重置配额窗口"
-                    );
-                    anyhow::bail!("发现配额状态 quota_reset_at 无效: {value}: {error}")
-                }
-            },
-            None => None,
-        };
-        let stored_used = match raw_used.as_deref() {
-            Some(value) => match value.parse::<u32>() {
-                Ok(used) => used,
-                Err(error) => {
-                    tracing::warn!(
-                        key = "quota_used_today",
-                        value,
-                        error = %error,
-                        "发现配额状态损坏，拒绝继续使用配额"
-                    );
-                    anyhow::bail!("发现配额状态 quota_used_today 无效: {value}: {error}")
-                }
-            },
-            None => 0,
-        };
+        // 损坏的状态不能当作新窗口，否则会重复发放配额。
+        let stored_reset = discovery_state_value(&tx, "quota_reset_at")?
+            .map(|raw| {
+                DateTime::parse_from_rfc3339(&raw)
+                    .map(|t| t.to_utc())
+                    .with_context(|| format!("发现配额状态 quota_reset_at 无效: {raw}"))
+            })
+            .transpose()?;
+        let stored_used = discovery_state_value(&tx, "quota_used_today")?
+            .map(|raw| {
+                raw.parse::<u32>()
+                    .with_context(|| format!("发现配额状态 quota_used_today 无效: {raw}"))
+            })
+            .transpose()?;
         let (mut used, reset_at) = match stored_reset {
-            Some(reset_at) if reset_at > now => (stored_used, reset_at),
+            Some(reset_at) if reset_at > now => (stored_used.unwrap_or_default(), reset_at),
             _ => (0, next_reset_at),
         };
         let allowed = used.saturating_add(units) <= budget;
@@ -439,8 +421,12 @@ impl Database {
         } else if allowed {
             used = used.saturating_add(units);
         }
-        upsert_discovery_state(&tx, "quota_used_today", &used.to_string())?;
-        upsert_discovery_state(&tx, "quota_reset_at", &format_timestamp(reset_at))?;
+        if stored_used != Some(used) {
+            upsert_discovery_state(&tx, "quota_used_today", &used.to_string())?;
+        }
+        if stored_reset != Some(reset_at) {
+            upsert_discovery_state(&tx, "quota_reset_at", &format_timestamp(reset_at))?;
+        }
         tx.commit()?;
         Ok(DiscoveryQuota {
             used,

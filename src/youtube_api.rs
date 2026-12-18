@@ -97,44 +97,38 @@ pub enum QuotaDegradation {
 }
 
 impl QuotaDegradation {
+    // 按配额阈值升序排列，已通知的阶段数按重置窗口持久化。
+    const STEPS: [(u32, Self, &'static str); 4] = [
+        (
+            QUOTA_SKIP_DEEP_SCAN_AT,
+            Self::SkipDeepScan,
+            "停止每日 Data API 深扫",
+        ),
+        (
+            QUOTA_EXTEND_COLD_AT,
+            Self::ExtendCold,
+            "冷区轮询间隔延长为两倍",
+        ),
+        (
+            QUOTA_NARROW_HOT_AT,
+            Self::NarrowHot,
+            "预测热窗宽度收窄为一半",
+        ),
+        (
+            QUOTA_FALLBACK_ONLY_AT,
+            Self::FallbackOnly,
+            "Data API 主发现停用，整体回落到 RSS/yt-dlp",
+        ),
+    ];
+
+    fn active_steps(used: u32) -> &'static [(u32, Self, &'static str)] {
+        &Self::STEPS[..Self::STEPS.partition_point(|step| step.0 <= used)]
+    }
+
     pub fn for_used(used: u32) -> Self {
-        match used {
-            QUOTA_FALLBACK_ONLY_AT.. => Self::FallbackOnly,
-            QUOTA_NARROW_HOT_AT.. => Self::NarrowHot,
-            QUOTA_EXTEND_COLD_AT.. => Self::ExtendCold,
-            QUOTA_SKIP_DEEP_SCAN_AT.. => Self::SkipDeepScan,
-            _ => Self::Normal,
-        }
-    }
-
-    fn level(self) -> u8 {
-        match self {
-            Self::Normal => 0,
-            Self::SkipDeepScan => 1,
-            Self::ExtendCold => 2,
-            Self::NarrowHot => 3,
-            Self::FallbackOnly => 4,
-        }
-    }
-
-    fn from_level(level: u8) -> Self {
-        match level {
-            1 => Self::SkipDeepScan,
-            2 => Self::ExtendCold,
-            3 => Self::NarrowHot,
-            4.. => Self::FallbackOnly,
-            _ => Self::Normal,
-        }
-    }
-
-    fn action(self) -> &'static str {
-        match self {
-            Self::Normal => "正常",
-            Self::SkipDeepScan => "停止每日 Data API 深扫",
-            Self::ExtendCold => "冷区轮询间隔延长为两倍",
-            Self::NarrowHot => "预测热窗宽度收窄为一半",
-            Self::FallbackOnly => "Data API 主发现停用，整体回落到 RSS/yt-dlp",
-        }
+        Self::active_steps(used)
+            .last()
+            .map_or(Self::Normal, |step| step.1)
     }
 }
 
@@ -444,8 +438,9 @@ impl YoutubeDataApi {
     }
 
     fn record_degradation_warnings(&self, quota: DiscoveryQuota) -> Result<(), YoutubeApiError> {
-        let current = QuotaDegradation::for_used(quota.used);
-        if current == QuotaDegradation::Normal {
+        let steps = QuotaDegradation::active_steps(quota.used);
+        let current = steps.len();
+        if current == 0 {
             return Ok(());
         }
         let reset_key = quota.reset_at.to_rfc3339();
@@ -455,27 +450,29 @@ impl YoutubeDataApi {
             .map_err(YoutubeApiError::State)?
             .and_then(|raw| {
                 let (stored_reset, stored_level) = raw.rsplit_once('|')?;
-                (stored_reset == reset_key)
-                    .then(|| stored_level.parse::<u8>().ok())
-                    .flatten()
+                if stored_reset != reset_key {
+                    return None;
+                }
+                stored_level.parse::<usize>().ok()
             })
-            .unwrap_or(0)
-            .min(QuotaDegradation::FallbackOnly.level());
-        for level in (previous + 1)..=current.level() {
-            let degradation = QuotaDegradation::from_level(level);
+            .unwrap_or(0);
+        if previous == current {
+            return Ok(());
+        }
+        for (index, (_, _, action)) in steps.iter().enumerate().skip(previous) {
             tracing::warn!(
                 used = quota.used,
                 budget = YOUTUBE_DAILY_QUOTA,
                 reset_at = %quota.reset_at,
-                level,
-                action = degradation.action(),
+                level = index + 1,
+                action,
                 "YouTube Data API 配额进入降级阶段"
             );
         }
         self.db
             .set_discovery_state(
                 QUOTA_DEGRADATION_STATE_KEY,
-                &format!("{reset_key}|{}", current.level()),
+                &format!("{reset_key}|{current}"),
             )
             .map_err(YoutubeApiError::State)
     }
