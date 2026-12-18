@@ -14,7 +14,7 @@ impl Database {
             connection: Arc::new(Mutex::new(conn)),
             claim_owner: Arc::from(Uuid::new_v4().to_string()),
         };
-        db.migrate()?;
+        db.migrate(path)?;
         Ok(db)
     }
 
@@ -39,7 +39,7 @@ impl Database {
         Ok(db)
     }
 
-    fn migrate(&self) -> Result<()> {
+    fn migrate(&self, path: &Path) -> Result<()> {
         self.conn().execute_batch(r#"
         CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS channels(
@@ -573,6 +573,51 @@ impl Database {
             CHECK(end_ms IS NULL OR end_ms>=start_ms));
             CREATE UNIQUE INDEX IF NOT EXISTS idx_open_upload_incident ON upload_incidents(source) WHERE end_ms IS NULL;
             INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(25,CURRENT_TIMESTAMP);")?;
+        tx.commit()?;
+
+        // v26 独立于故障时段和任务生命周期。自动发现静默去重，显式操作报错。
+        let tx = connection.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS blocked_videos(
+                 video_id TEXT PRIMARY KEY NOT NULL,
+                 blocked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+             );
+             CREATE TRIGGER IF NOT EXISTS skip_blocked_candidate BEFORE INSERT ON video_candidates
+             WHEN EXISTS(SELECT 1 FROM blocked_videos WHERE video_id=NEW.video_id)
+             BEGIN SELECT RAISE(IGNORE); END;
+             CREATE TRIGGER IF NOT EXISTS reject_blocked_job BEFORE INSERT ON jobs
+             WHEN EXISTS(SELECT 1 FROM blocked_videos WHERE video_id=NEW.video_id)
+             BEGIN SELECT RAISE(ABORT,'该视频已永久禁止投稿'); END;
+             CREATE TRIGGER IF NOT EXISTS reject_blocked_upload BEFORE INSERT ON upload_attempts
+             WHEN EXISTS(SELECT 1 FROM jobs JOIN blocked_videos USING(video_id) WHERE jobs.id=NEW.job_id)
+             BEGIN SELECT RAISE(ABORT,'该视频已永久禁止投稿'); END;
+             INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(26,CURRENT_TIMESTAMP);"
+        )?;
+        // 旧备份可能早于禁投决定。启动时合并同库名的外部清单，绝不因文件缺失清空已有记录。
+        let list = path.with_added_extension("blocked-videos");
+        match std::fs::read_to_string(&list) {
+            Ok(contents) => {
+                let mut insert =
+                    tx.prepare("INSERT OR IGNORE INTO blocked_videos(video_id) VALUES(?)")?;
+                for (i, line) in contents.lines().enumerate() {
+                    let video = line.trim();
+                    if video.is_empty() {
+                        continue;
+                    }
+                    anyhow::ensure!(
+                        crate::monitor::is_youtube_video_id(video),
+                        "{} 第 {} 行不是有效的 YouTube 视频 ID",
+                        list.display(),
+                        i + 1
+                    );
+                    insert.execute([video])?;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e).with_context(|| format!("读取禁投清单失败: {}", list.display()));
+            }
+        }
         tx.commit()?;
         Ok(())
     }
