@@ -240,7 +240,7 @@ fn reconciliation_bvid(
     }
 }
 
-pub(super) fn ensure_prepared_file(path: &Path, label: &str) -> Result<()> {
+fn ensure_prepared_file(path: &Path, label: &str) -> Result<()> {
     if !path.is_file() || !path.metadata().is_ok_and(|metadata| metadata.len() > 0) {
         bail!("待上传{label}不是非空普通文件: {}", path.display())
     }

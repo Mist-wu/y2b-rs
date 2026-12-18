@@ -10,18 +10,18 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
-pub(super) const BILIBILI_TID: i64 = 172;
+const BILIBILI_TID: i64 = 172;
 
-pub(super) const CORE_TAG: &str = "荒野乱斗";
+const CORE_TAG: &str = "荒野乱斗";
 
-pub(super) const MAX_TITLE_WIDTH: usize = 70;
+const MAX_TITLE_WIDTH: usize = 70;
 
-pub(super) const MAX_DYNAMIC_WIDTH: usize = 120;
+const MAX_DYNAMIC_WIDTH: usize = 120;
 
 /// 投稿元数据校验失败（如标题宽度超限）时，把原因作为反馈让 AI 重写的最大次数。
-pub(super) const PUBLICATION_FEEDBACK_RETRIES: usize = 2;
+const PUBLICATION_FEEDBACK_RETRIES: usize = 2;
 
-pub(super) fn build_publication_payload(
+fn build_publication_payload(
     mode: TransferMode,
     meta: &VideoMetadata,
     cues: Option<&[Cue]>,
@@ -67,7 +67,7 @@ pub(super) fn build_publication_payload(
     }
 }
 
-pub(super) fn publication_payload_value(
+fn publication_payload_value(
     mode: TransferMode,
     meta: &VideoMetadata,
     cues: &[Cue],
@@ -111,7 +111,7 @@ fn publication_size(payload: &Value) -> (usize, usize) {
     (tokens, text.len())
 }
 
-pub(super) fn uniform_sample_indices(len: usize, count: usize) -> Vec<usize> {
+fn uniform_sample_indices(len: usize, count: usize) -> Vec<usize> {
     if count >= len {
         return (0..len).collect();
     }
@@ -126,7 +126,7 @@ pub(super) fn uniform_sample_indices(len: usize, count: usize) -> Vec<usize> {
         .collect()
 }
 
-pub(super) fn parse_publication_metadata(value: &Value) -> Result<PublicationMetadata> {
+fn parse_publication_metadata(value: &Value) -> Result<PublicationMetadata> {
     let text = |key: &str| {
         value
             .get(key)
@@ -177,7 +177,7 @@ fn set_feedback(payload: &mut Value, feedback: &str, budget: usize) {
     }
 }
 
-pub(super) fn repair_publication_metadata(metadata: &PublicationMetadata) -> PublicationMetadata {
+fn repair_publication_metadata(metadata: &PublicationMetadata) -> PublicationMetadata {
     PublicationMetadata {
         title: shorten_to_chinese_width(
             &sanitize_publication_text(&metadata.title),
@@ -198,7 +198,7 @@ pub(super) fn repair_publication_metadata(metadata: &PublicationMetadata) -> Pub
 ///
 /// 中文/全角字符按 2 宽度、ASCII 按 1 宽度；发生裁剪时预留一个全角省略号，
 /// 因而返回值始终不会超过 `max_width`。
-pub(super) fn shorten_to_chinese_width(text: &str, max_width: usize) -> String {
+fn shorten_to_chinese_width(text: &str, max_width: usize) -> String {
     let text = text.trim();
     if chinese_width(text) <= max_width {
         return text.to_string();
@@ -231,7 +231,7 @@ pub(super) fn shorten_to_chinese_width(text: &str, max_width: usize) -> String {
     format!("{shortened}{ELLIPSIS}")
 }
 
-pub(super) fn validate_publication_metadata(metadata: &PublicationMetadata) -> Result<()> {
+fn validate_publication_metadata(metadata: &PublicationMetadata) -> Result<()> {
     validate_text_field("标题", &metadata.title, MAX_TITLE_WIDTH)?;
     validate_text_field("动态", &metadata.dynamic, MAX_DYNAMIC_WIDTH)?;
     if has_link_or_hashtag(&metadata.title) {
@@ -271,7 +271,7 @@ fn has_link_or_hashtag(text: &str) -> bool {
     text.contains(['#', '＃']) || LINK_NEEDLES.iter().any(|needle| lower.contains(needle))
 }
 
-pub(super) fn validate_text_field(label: &str, text: &str, max_width: usize) -> Result<()> {
+fn validate_text_field(label: &str, text: &str, max_width: usize) -> Result<()> {
     if text.trim().is_empty() || text.chars().any(char::is_control) {
         bail!("{label}为空或含控制字符")
     }
@@ -287,16 +287,16 @@ fn char_width(ch: char) -> usize {
     if ch.is_ascii() { 1 } else { 2 }
 }
 
-pub(super) fn chinese_width(text: &str) -> usize {
+fn chinese_width(text: &str) -> usize {
     text.chars().map(char_width).sum()
 }
 
-pub(super) fn is_emoji(ch: char) -> bool {
+fn is_emoji(ch: char) -> bool {
     matches!(ch as u32,
         0x1F000..=0x1FAFF | 0x2600..=0x26FF | 0x2700..=0x27BF | 0xFE00..=0xFE0F)
 }
 
-pub(super) fn sanitize_publication_text(text: &str) -> String {
+fn sanitize_publication_text(text: &str) -> String {
     let cleaned = text
         .chars()
         .filter(|ch| !is_emoji(*ch) && !matches!(*ch, '\u{200D}' | '\u{20E3}'))
@@ -317,7 +317,7 @@ fn join_tokens(text: &str, keep: fn(&str) -> Option<String>) -> String {
         .join(" ")
 }
 
-pub(super) const LINK_NEEDLES: [&str; 3] = ["http://", "https://", "www."];
+const LINK_NEEDLES: [&str; 3] = ["http://", "https://", "www."];
 
 /// 砍掉 token 中从链接或话题标记开始的部分，整段变空时丢弃这个 token。
 ///
@@ -353,11 +353,11 @@ fn drop_link_keep_words(token: &str) -> Option<String> {
 }
 
 /// 所有投稿只打“荒野乱斗”一个标签。
-pub(super) fn fixed_tags() -> Vec<String> {
+fn fixed_tags() -> Vec<String> {
     vec![CORE_TAG.to_string()]
 }
 
-pub(super) fn publication_date(meta: &VideoMetadata) -> String {
+fn publication_date(meta: &VideoMetadata) -> String {
     if let Some(date) = meta.upload_date.as_deref()
         && date.len() == 8
         && date.chars().all(|ch| ch.is_ascii_digit())
@@ -370,7 +370,7 @@ pub(super) fn publication_date(meta: &VideoMetadata) -> String {
         .unwrap_or_else(|| "未知".to_string())
 }
 
-pub(super) fn build_description(meta: &VideoMetadata) -> String {
+fn build_description(meta: &VideoMetadata) -> String {
     let source_url = meta.webpage_url.as_deref().unwrap_or(&meta.url);
     let uploader = meta
         .uploader
@@ -390,7 +390,7 @@ pub(super) fn build_description(meta: &VideoMetadata) -> String {
     lines.join("\n")
 }
 
-pub(super) fn original_title_without_hashtags(title: &str) -> Option<String> {
+fn original_title_without_hashtags(title: &str) -> Option<String> {
     let clean = title
         .split_whitespace()
         .filter(|part| !part.starts_with('#') && !part.starts_with('＃'))

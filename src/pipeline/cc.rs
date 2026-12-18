@@ -37,12 +37,12 @@ const CC_MISSING_MATERIAL_DELAYS_SECONDS: [i64; 7] = [300, 900, 1800, 3600, 7200
 /// 转码常见几十分钟到数小时，固定间隔会在 8 分钟内烧完全部重试次数，等稿件
 /// 真正就绪时已经放弃了。改成递增后前几次仍然密集（1/3/7 分钟），快速过审的
 /// 稿件能及时补上字幕，之后逐步拉长到 1 小时。
-pub(super) const CC_NOT_READY_BASE_SECONDS: i64 = 30;
+const CC_NOT_READY_BASE_SECONDS: i64 = 30;
 
 /// 其余失败的退避基数与上限：第 n 次失败后等待 `min(90 × 2^n, 1h)`。
-pub(super) const CC_RETRY_BASE_SECONDS: i64 = 90;
+const CC_RETRY_BASE_SECONDS: i64 = 90;
 
-pub(super) const CC_RETRY_CAP_SECONDS: i64 = 3600;
+const CC_RETRY_CAP_SECONDS: i64 = 3600;
 
 #[derive(Debug, Error)]
 #[error("{detail}")]
@@ -74,7 +74,7 @@ fn uncertain_attempt_error(attempt: &SubtitleAttempt, detail: impl Into<String>)
 }
 
 /// CC 补交第 `attempt` 次失败后到下次可领取的秒数。
-pub(super) fn cc_retry_delay_seconds(attempt: i64, video_not_ready: bool) -> i64 {
+fn cc_retry_delay_seconds(attempt: i64, video_not_ready: bool) -> i64 {
     let base = if video_not_ready {
         CC_NOT_READY_BASE_SECONDS
     } else {
@@ -85,15 +85,15 @@ pub(super) fn cc_retry_delay_seconds(attempt: i64, video_not_ready: bool) -> i64
 }
 
 /// 上游无字幕轨第 `attempt` 次失败后到下次探测的秒数。
-pub(super) fn cc_missing_material_delay_seconds(attempt: i64) -> i64 {
+fn cc_missing_material_delay_seconds(attempt: i64) -> i64 {
     let index = usize::try_from(attempt.saturating_sub(1)).unwrap_or(0);
     CC_MISSING_MATERIAL_DELAYS_SECONDS[index.min(CC_MISSING_MATERIAL_DELAYS_SECONDS.len() - 1)]
 }
 
 /// 归类 CC 补交失败原因用的错误前缀（`is_missing_subtitle_material` 依赖它们）。
-pub(super) const MISSING_SUBTITLE_MATERIAL_PREFIX: &str = "缺少翻译素材，跳过自动 CC 提交";
+const MISSING_SUBTITLE_MATERIAL_PREFIX: &str = "缺少翻译素材，跳过自动 CC 提交";
 
-pub(super) const EMPTY_TRANSLATION_PREFIX: &str = "翻译结果为空";
+const EMPTY_TRANSLATION_PREFIX: &str = "翻译结果为空";
 
 /// B站字幕接口对单条 content 的双重上限。线上返回的零基 `line 501/507`
 /// 分别对应 107/102 个中文字符（305/306 UTF-8 字节），其余不超过 100 字符的
@@ -201,7 +201,7 @@ pub(super) fn cc_cues_from(cues: &[Cue], max_to: Option<f64>) -> Vec<CcCue> {
 
 /// B 站稿件上传后尚未处理完成时，view 接口返回 code=-404（“啥都木有”）。
 /// 该错误是瞬时的，值得退避重试。
-pub(super) fn is_bilibili_video_not_ready(error: &anyhow::Error) -> bool {
+fn is_bilibili_video_not_ready(error: &anyhow::Error) -> bool {
     error
         .chain()
         .any(|cause| cause.to_string().contains("code=-404"))
@@ -210,7 +210,7 @@ pub(super) fn is_bilibili_video_not_ready(error: &anyhow::Error) -> bool {
 /// 本地当前没有可提交的中文字幕素材。它本身不会凭空恢复，但 B站可能在数小时
 /// 后生成 `zh-CN` 自动字幕；补交 worker 每次都会先查平台字幕，因此仍应保留
 /// 有上限的退避检查，而不是第一次看到缺素材就伪装成已经失败 12 次。
-pub(super) fn is_missing_subtitle_material(error: &anyhow::Error) -> bool {
+fn is_missing_subtitle_material(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         let message = cause.to_string();
         message.starts_with(MISSING_SUBTITLE_MATERIAL_PREFIX)

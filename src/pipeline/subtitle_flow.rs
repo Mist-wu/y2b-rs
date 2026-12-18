@@ -21,13 +21,13 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 /// DeepSeek 负责选择语义边界，但这些可读性限制必须由程序兜底，不能只依赖提示词。
-pub(super) const SEGMENT_REQUIRED_GAP_SECONDS: f64 = 0.8;
-pub(super) const SEGMENT_MAX_DURATION_SECONDS: f64 = 8.0;
-pub(super) const SEGMENT_MAX_SOURCE_CHARS: usize = 72;
-pub(super) const SEGMENT_MAX_SOURCE_WORDS: usize = 16;
-pub(super) const SEGMENT_ORPHAN_MAX_DURATION_SECONDS: f64 = 1.0;
+const SEGMENT_REQUIRED_GAP_SECONDS: f64 = 0.8;
+const SEGMENT_MAX_DURATION_SECONDS: f64 = 8.0;
+const SEGMENT_MAX_SOURCE_CHARS: usize = 72;
+const SEGMENT_MAX_SOURCE_WORDS: usize = 16;
+const SEGMENT_ORPHAN_MAX_DURATION_SECONDS: f64 = 1.0;
 
-pub(super) fn max_segment_window_end(
+fn max_segment_window_end(
     cues: &[Cue],
     start: usize,
     token_budget: usize,
@@ -60,7 +60,7 @@ pub(super) fn max_segment_window_end(
     })
 }
 
-pub(super) fn translation_batches(
+fn translation_batches(
     cues: &[Cue],
     budget: usize,
     max_cues: usize,
@@ -93,7 +93,7 @@ pub(super) fn translation_batches(
     Ok(batches)
 }
 
-pub(super) fn validate_ranges_cover(len: usize, ranges: &[(usize, usize)]) -> Result<()> {
+fn validate_ranges_cover(len: usize, ranges: &[(usize, usize)]) -> Result<()> {
     let mut expected = 0;
     for &(start, end) in ranges {
         if start != expected || end < start || end >= len {
@@ -131,7 +131,7 @@ fn source_range_within_limits(cues: &[Cue], start: usize, end: usize) -> bool {
 /// 在 DeepSeek 返回的语义范围内做确定性细分：遇到静音间隔或加入下一条后超过任一
 /// 硬限制，就在原始 cue 边界处断开。单个原始 cue 本身无法再精确拆时按提示词
 /// 约定保留，不能伪造词级时间戳。
-pub(super) fn enforce_segment_limits(
+fn enforce_segment_limits(
     cues: &[Cue],
     model_ranges: &[(usize, usize)],
 ) -> Result<Vec<(usize, usize)>> {
@@ -165,7 +165,7 @@ fn source_ends_sentence(source: &str) -> bool {
 /// 模型偶发把句末单词切成极短的孤儿 cue（如 `... feel` / `pressure.`）。若右侧
 /// 不超过 1 秒且没有换说话人或静音，优先直接接回上一句；合并会超限时，把
 /// 前一范围末尾的原子 cue 移到右侧，避免在满足硬上限的代价下留下半句话。
-pub(super) fn merge_orphaned_short_ranges(
+fn merge_orphaned_short_ranges(
     cues: &[Cue],
     ranges: &[(usize, usize)],
 ) -> Result<Vec<(usize, usize)>> {
@@ -214,10 +214,7 @@ pub(super) fn merge_orphaned_short_ranges(
 /// 线上数据（2026-08-22~09-01）显示内容校验 943 次重试里 82% 是词库误杀
 /// （`pro tip`、`max out`、`brawler` 等普通用法被强制要求专名），既烧掉约
 /// 1/4 的翻译 token，又逼模型输出更差的中文，还让单个"毒批次"拖垮整条任务。
-pub(super) fn validate_translation_indexes(
-    len: usize,
-    translations: &[(usize, String)],
-) -> Result<()> {
+fn validate_translation_indexes(len: usize, translations: &[(usize, String)]) -> Result<()> {
     if translations.len() != len {
         bail!("DeepSeek 翻译数量不匹配: {}/{}", translations.len(), len)
     }
@@ -229,7 +226,7 @@ pub(super) fn validate_translation_indexes(
     Ok(())
 }
 
-pub(super) fn load_segmented_cache(path: &Path) -> Result<Option<Vec<Cue>>> {
+fn load_segmented_cache(path: &Path) -> Result<Option<Vec<Cue>>> {
     let Some(mut cues) = load_validated_translation_checkpoint(path)? else {
         return Ok(None);
     };
@@ -248,7 +245,7 @@ fn load_validated_translation_checkpoint(path: &Path) -> Result<Option<Vec<Cue>>
     Ok(Some(cues))
 }
 
-pub(super) fn load_translation_checkpoint(path: &Path, source: &[Cue]) -> Result<Option<Vec<Cue>>> {
+fn load_translation_checkpoint(path: &Path, source: &[Cue]) -> Result<Option<Vec<Cue>>> {
     let Some(cues) = load_validated_translation_checkpoint(path)? else {
         return Ok(None);
     };
@@ -266,15 +263,15 @@ pub(super) fn load_translation_checkpoint(path: &Path, source: &[Cue]) -> Result
     Ok(Some(cues))
 }
 
-pub(super) fn translation_checkpoint_complete(cues: &[Cue]) -> bool {
+fn translation_checkpoint_complete(cues: &[Cue]) -> bool {
     cues.iter().all(|cue| cue.translation.is_some())
 }
 
-pub(super) fn translation_batch_checkpointed(cues: &[Cue], start: usize, end: usize) -> bool {
+fn translation_batch_checkpointed(cues: &[Cue], start: usize, end: usize) -> bool {
     cues[start..end].iter().all(|cue| cue.translation.is_some())
 }
 
-pub(super) fn validate_cached_cues(cues: &[Cue]) -> Result<()> {
+fn validate_cached_cues(cues: &[Cue]) -> Result<()> {
     if cues.is_empty() {
         bail!("字幕缓存为空")
     }
@@ -293,7 +290,7 @@ pub(super) fn validate_cached_cues(cues: &[Cue]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn choose_adaptive_boundary(
+fn choose_adaptive_boundary(
     local: &[(usize, usize)],
     window_start: usize,
     cursor: usize,
@@ -313,7 +310,7 @@ pub(super) fn choose_adaptive_boundary(
         .context("DeepSeek 分句窗口中没有可用边界")
 }
 
-pub(super) fn append_core_ranges(
+fn append_core_ranges(
     output: &mut Vec<(usize, usize)>,
     local: &[(usize, usize)],
     window_start: usize,
@@ -384,11 +381,7 @@ struct SubtitleTrack {
 /// `<id>.en.en.vtt`。旧版 `en.*` 还会留下 `<id>.en.en-ar.vtt` 等英文源机器
 /// 翻译轨道；这些不能被误当成英语缓存。以英语为例，优先级为精确 `en` >
 /// `en-orig` > 英语地区变体，保证重跑结果可复现。
-pub(super) fn pick_subtitle_file(
-    work: &Path,
-    video_id: &str,
-    source: &str,
-) -> Result<Option<PathBuf>> {
+fn pick_subtitle_file(work: &Path, video_id: &str, source: &str) -> Result<Option<PathBuf>> {
     Ok(non_empty_vtt_files(work)?
         .filter_map(|path| {
             let language = subtitle_language_tag(&path, video_id);
@@ -429,7 +422,7 @@ fn subtitle_language_rank(language: &str, source: &str) -> u8 {
     }
 }
 /// 从 `<video_id>.<language>.vtt` 取出语言标签；yt-dlp 重复追加语言时取最后一段。
-pub(super) fn subtitle_language_tag(path: &Path, video_id: &str) -> String {
+fn subtitle_language_tag(path: &Path, video_id: &str) -> String {
     path.file_name()
         .and_then(|name| name.to_str())
         .and_then(|name| name.strip_prefix(video_id))
@@ -658,11 +651,7 @@ pub(super) struct TranslationCacheProvenance {
     policy_sha256: Option<String>,
 }
 
-pub(super) fn translation_cache_paths(
-    work: &Path,
-    video_id: &str,
-    lang: &str,
-) -> (PathBuf, PathBuf, PathBuf) {
+fn translation_cache_paths(work: &Path, video_id: &str, lang: &str) -> (PathBuf, PathBuf, PathBuf) {
     let segmented = work.join(format!("{video_id}.{lang}.segmented.json"));
     let translated = work.join(format!("{video_id}.{lang}-zh-CN.translated.json"));
     let provenance = work.join(format!(
@@ -671,10 +660,7 @@ pub(super) fn translation_cache_paths(
     (segmented, translated, provenance)
 }
 
-pub(super) fn expected_translation_provenance(
-    config: &Config,
-    video_id: &str,
-) -> TranslationCacheProvenance {
+fn expected_translation_provenance(config: &Config, video_id: &str) -> TranslationCacheProvenance {
     use sha2::{Digest, Sha256};
 
     let policy_sha256 = fs::read(&config.ai.policy)
@@ -693,7 +679,7 @@ pub(super) fn expected_translation_provenance(
     }
 }
 
-pub(super) fn write_translation_provenance(
+fn write_translation_provenance(
     path: &Path,
     provenance: &TranslationCacheProvenance,
 ) -> Result<()> {
@@ -944,7 +930,7 @@ impl Pipeline {
     }
 
     /// 无缓存时完整跑一遍：下载字幕 → 解析 VTT → 分句 → 落盘。
-    pub(super) async fn segment_uncached(
+    async fn segment_uncached(
         &self,
         job: &Job,
         meta: &VideoMetadata,
@@ -964,7 +950,7 @@ impl Pipeline {
     }
 
     /// 翻译并原子写检查点，供翻译缓存缺省/续传后复用。
-    pub(super) async fn translate_and_save(
+    async fn translate_and_save(
         &self,
         job_id: &str,
         cues: &mut [Cue],
@@ -975,7 +961,7 @@ impl Pipeline {
         Ok(())
     }
 
-    pub(super) async fn download_subtitle(
+    async fn download_subtitle(
         &self,
         job_id: &str,
         url: &str,
@@ -1175,7 +1161,7 @@ impl Pipeline {
         Ok(result)
     }
 
-    pub(super) async fn segment_batch(
+    async fn segment_batch(
         &self,
         job_id: &str,
         stage: i64,
@@ -1298,7 +1284,7 @@ impl Pipeline {
         Ok(())
     }
 
-    pub(super) async fn translate_batch_with_retry(
+    async fn translate_batch_with_retry(
         &self,
         job_id: &str,
         stage: i64,
