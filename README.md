@@ -4,7 +4,7 @@
 
 **监控 YouTube 频道 → 下载 → DeepSeek API 分句翻译 → 投稿 Bilibili → 自动补中文 CC 字幕**
 
-单二进制 Rust CLI，可选 TUI，SQLite 持久化队列，部署在云服务器上全程无人值守。
+Rust CLI 打包成单个二进制文件，用 SQLite 保存队列，可在云服务器上无人值守运行。
 
 [![Rust](https://img.shields.io/badge/Rust-2024_edition-000?logo=rust)](https://www.rust-lang.org)
 [![SQLite](https://img.shields.io/badge/SQLite-queue-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org)
@@ -53,7 +53,7 @@ y2b watch                # 常驻运行
 
 ## 常用命令
 
-`y2b run <URL>` 手动搬运单个视频，`y2b subtitle add <BVID>` 给已有稿件补交中文字幕。用 `y2b --help` 查看所有命令，用 `y2b channels --help`、`y2b jobs --help` 或 `y2b subtitle --help` 查看对应操作。启用 `tui` 特性后，运行 `y2b tui` 可查看队列和当前可用快捷键。
+`y2b run <URL>` 手动搬运单个视频，`y2b subtitle add <BVID>` 给已有稿件补交中文字幕。用 `y2b jobs list` 查看队列，`y2b jobs show <ID>` 查看任务详情，`y2b --help` 查看所有命令。
 
 ## 项目结构
 
