@@ -1365,13 +1365,14 @@ impl Pipeline {
                     &format!("翻译批次 {range} 第 {attempt}/{attempts} 次失败: {error}"),
                 )?;
                 return Err(error.context(format!("翻译批次 {range} 在 {attempts} 次尝试后失败")));
+            } else {
+                self.db.event(
+                    Some(job_id),
+                    "warn",
+                    &format!("翻译批次 {range} 重试耗尽，自动降半重试: {error}"),
+                )?;
             }
         }
-        self.db.event(
-            Some(job_id),
-            "warn",
-            &format!("翻译批次 {range} 重试耗尽，自动降半重试"),
-        )?;
         let (left, right) = chunk.split_at(chunk.len() / 2);
         let (mut rows, left_ms) =
             Box::pin(self.translate_batch_with_retry(job_id, stage, start, left)).await?;

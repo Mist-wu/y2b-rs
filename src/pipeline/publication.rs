@@ -33,23 +33,19 @@ pub(super) fn build_publication_payload(
     let all_cues = cues.unwrap_or_default();
     let full_indices = (0..all_cues.len()).collect::<Vec<_>>();
     let full = publication_payload_value(mode, meta, all_cues, &full_indices, false);
-    if publication_payload_fits(&full, budget) {
+    let (estimated, bytes) = publication_size(&full);
+    if estimated <= budget && bytes <= AI_MAX_PAYLOAD_BYTES {
         return Ok(full);
     }
     if mode == TransferMode::Direct {
-        bail!(
-            "YouTube 元数据超过 DeepSeek 输入限制: estimated_tokens={}, bytes={}",
-            estimate_publication_tokens(&full),
-            full.to_string().len()
-        )
+        bail!("YouTube 元数据超过 DeepSeek 输入限制: estimated_tokens={estimated}, bytes={bytes}")
     }
 
     let mut count = all_cues.len().saturating_sub(1).max(2);
     loop {
         let indices = uniform_sample_indices(all_cues.len(), count);
         let sampled = publication_payload_value(mode, meta, all_cues, &indices, true);
-        let estimated = estimate_publication_tokens(&sampled);
-        let bytes = sampled.to_string().len();
+        let (estimated, bytes) = publication_size(&sampled);
         if estimated <= budget && bytes <= AI_MAX_PAYLOAD_BYTES {
             return Ok(sampled);
         }
@@ -107,15 +103,12 @@ pub(super) fn publication_payload_value(
     })
 }
 
-pub(super) fn estimate_publication_tokens(payload: &Value) -> usize {
-    AI_PROMPT_OVERHEAD_TOKENS
+fn publication_size(payload: &Value) -> (usize, usize) {
+    let text = payload.to_string();
+    let tokens = AI_PROMPT_OVERHEAD_TOKENS
         .saturating_add(AI_METADATA_OUTPUT_RESERVE_TOKENS)
-        .saturating_add(estimate_text_tokens(&payload.to_string()))
-}
-
-pub(super) fn publication_payload_fits(payload: &Value, token_budget: usize) -> bool {
-    estimate_publication_tokens(payload) <= token_budget
-        && payload.to_string().len() <= AI_MAX_PAYLOAD_BYTES
+        .saturating_add(estimate_text_tokens(&text));
+    (tokens, text.len())
 }
 
 pub(super) fn uniform_sample_indices(len: usize, count: usize) -> Vec<usize> {
@@ -154,32 +147,34 @@ pub(super) fn parse_publication_metadata(value: &Value) -> Result<PublicationMet
     })
 }
 
-pub(super) fn payload_with_feedback(base: &Value, feedback: &str, budget: usize) -> Value {
-    if feedback.is_empty() {
-        return base.clone();
+/// 只替换反馈字段，避免每次试探可用长度都复制整份字幕。
+fn set_feedback(payload: &mut Value, feedback: &str, budget: usize) {
+    let fits = |payload: &Value| {
+        let (tokens, bytes) = publication_size(payload);
+        tokens <= budget && bytes <= AI_MAX_PAYLOAD_BYTES
+    };
+    payload["feedback"] = json!(feedback);
+    if fits(payload) {
+        return;
     }
-    let mut with_feedback = base.clone();
-    with_feedback["feedback"] = json!(feedback);
-    if publication_payload_fits(&with_feedback, budget) {
-        return with_feedback;
-    }
-    let chars = feedback.chars().collect::<Vec<_>>();
     let mut low = 0;
-    let mut high = chars.len();
-    let mut best = base.clone();
+    let mut high = feedback.chars().count();
     while low < high {
         let mid = (low + high).div_ceil(2);
-        let truncated = chars.iter().take(mid).collect::<String>();
-        let mut candidate = base.clone();
-        candidate["feedback"] = json!(truncated);
-        if publication_payload_fits(&candidate, budget) {
-            best = candidate;
+        payload["feedback"] = Value::String(feedback.chars().take(mid).collect());
+        if fits(payload) {
             low = mid;
         } else {
             high = mid - 1;
         }
     }
-    best
+    if low == 0 {
+        if let Some(object) = payload.as_object_mut() {
+            object.remove("feedback");
+        }
+    } else {
+        payload["feedback"] = Value::String(feedback.chars().take(low).collect());
+    }
 }
 
 pub(super) fn repair_publication_metadata(metadata: &PublicationMetadata) -> PublicationMetadata {
@@ -454,23 +449,8 @@ impl Pipeline {
     ) -> Result<()> {
         let budget = self.ai_token_budget()?;
         let mut stage = self.ai_stage(job_id, "publish_metadata", &self.config.ai.model)?;
-        let base_payload = build_publication_payload(mode, meta, cues, budget)?;
-        let mut feedback: Option<String> = None;
+        let mut payload = build_publication_payload(mode, meta, cues, budget)?;
         for attempt in 0..=PUBLICATION_FEEDBACK_RETRIES {
-            let payload = match feedback.as_deref() {
-                Some(message) => payload_with_feedback(&base_payload, message, budget),
-                None => base_payload.clone(),
-            };
-            if !publication_payload_fits(&payload, budget) {
-                return Err(stage.fail_now(
-                    anyhow::anyhow!(
-                        "投稿元数据请求超过预算: estimated_tokens={}, bytes={}",
-                        estimate_publication_tokens(&payload),
-                        payload.to_string().len()
-                    ),
-                    0,
-                ));
-            }
             let r = match self.call_ai(job_id, stage.id(), &payload).await {
                 Ok(result) => result,
                 Err(error) => return Err(stage.fail_now(error, 0)),
@@ -482,9 +462,10 @@ impl Pipeline {
             };
             let (metadata, detail) = if let Err(error) = validate_publication_metadata(&metadata) {
                 if attempt < PUBLICATION_FEEDBACK_RETRIES {
-                    feedback = Some(format!(
+                    let feedback = format!(
                         "上一轮输出被拒绝：{error}。请按原因修正（通常需要缩短标题/动态）后重新输出完整 JSON。"
-                    ));
+                    );
+                    set_feedback(&mut payload, &feedback, budget);
                     continue;
                 }
                 // 模型已经用尽反馈重写机会。对可确定修复的清洗/宽度问题做一次
@@ -517,6 +498,18 @@ impl Pipeline {
 mod tests {
     use super::*;
     use crate::pipeline::testing::metadata;
+
+    #[test]
+    fn feedback_only_uses_remaining_budget_and_replaces_previous_message() {
+        let mut payload = json!({"subtitles":["甲","乙"]});
+        let base = payload.clone();
+        set_feedback(&mut payload, "先前消息", usize::MAX);
+        let budget = publication_size(&payload).0;
+        set_feedback(&mut payload, "新的反馈需要截断", budget);
+        assert_eq!(payload["feedback"], "新的反馈");
+        set_feedback(&mut payload, "无空间", publication_size(&base).0);
+        assert_eq!(payload, base);
+    }
 
     #[test]
     fn publication_metadata_repairs_overwide_ai_text_without_exceeding_limits() {
