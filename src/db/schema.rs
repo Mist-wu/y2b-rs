@@ -389,25 +389,6 @@ impl Database {
         Ok(())
     }
 
-    /// `retry_at` 为 NULL 的旧行沿用迁移前的固定退避。
-    pub(super) const LEGACY_RETRY_MINUTES: i64 = 10;
-
-    /// 到期判定：`retry_at` 到点，或旧行的 `updated_at` 已超过固定退避。
-    ///
-    /// 不用 SQL 日期函数——`datetime()` 的输出格式和库里存的 RFC3339 字符串
-    /// 无法直接比较，两个时间点都在 Rust 侧算好再传进去。
-    pub(super) fn retry_due_clause(column: &str) -> String {
-        format!("(retry_at IS NULL AND {column}<=?) OR retry_at<=?")
-    }
-
-    pub(super) fn retry_due_params() -> (String, String) {
-        let now = Utc::now();
-        (
-            format_timestamp(now - chrono::Duration::minutes(Self::LEGACY_RETRY_MINUTES)),
-            format_timestamp(now),
-        )
-    }
-
     pub(super) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.connection.lock().expect("database mutex poisoned")
     }

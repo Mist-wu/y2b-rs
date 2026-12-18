@@ -62,6 +62,14 @@ impl Database {
         format_timestamp(now + chrono::Duration::seconds(CLAIM_LEASE_SECONDS))
     }
 
+    /// retry_at 为空的旧任务按 updated_at 退避 10 分钟。两种时间都用库内的 UTC 格式。
+    fn retry_cutoffs(now: DateTime<Utc>) -> (String, String) {
+        (
+            format_timestamp(now),
+            format_timestamp(now - chrono::Duration::minutes(10)),
+        )
+    }
+
     /// 原子领取下一条准备任务，并直接切换到 `inspecting`。
     pub fn claim_next_prepare_job(&self) -> Result<Option<Job>> {
         self.claim_prepare(None)
@@ -80,9 +88,7 @@ impl Database {
              AND NOT EXISTS(SELECT 1 FROM upload_incidents WHERE source IN ('download','cover') AND end_ms IS NULL) \
              AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE singleton=1 AND expires_at>?3)";
         let now = Utc::now();
-        let now_text = format_timestamp(now);
-        let legacy_before =
-            format_timestamp(now - chrono::Duration::minutes(Self::LEGACY_RETRY_MINUTES));
+        let (now_text, legacy_before) = Self::retry_cutoffs(now);
         let target = match id {
             Some(_) => format!("id=?5 AND {ELIGIBLE}"),
             None => format!(
@@ -221,13 +227,17 @@ impl Database {
     /// 停用频道的任务不再上传：停用就是不想要这个频道的稿件，已备好的也一样。
     /// 手动入队（无 channel_id）的任务不受影响。
     pub fn next_ready_to_upload_job(&self) -> Result<Option<Job>> {
-        let (legacy_before, now) = Self::retry_due_params();
-        let due = Self::retry_due_clause("updated_at");
+        let (now, legacy_before) = Self::retry_cutoffs(Utc::now());
         self.job_opt(
             &format!(
-                "SELECT {JOB_COLUMNS} FROM jobs LEFT JOIN channels ON channels.id=jobs.channel_id WHERE (status='ready_to_upload' OR (status='upload_retry_wait' AND ({due}))) AND (jobs.channel_id IS NULL OR channels.enabled=1) AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE singleton=1 AND expires_at>?) ORDER BY CASE channels.priority WHEN 'priority' THEN 1 ELSE 0 END DESC,discovered_at LIMIT 1"
+                "SELECT {JOB_COLUMNS} FROM jobs LEFT JOIN channels ON channels.id=jobs.channel_id \
+                 WHERE (status='ready_to_upload' OR (status='upload_retry_wait' AND \
+                     ((retry_at IS NULL AND jobs.updated_at<=?2) OR retry_at<=?1))) \
+                 AND (jobs.channel_id IS NULL OR channels.enabled=1) \
+                 AND NOT EXISTS(SELECT 1 FROM maintenance_hold WHERE singleton=1 AND expires_at>?1) \
+                 ORDER BY CASE channels.priority WHEN 'priority' THEN 1 ELSE 0 END DESC,discovered_at LIMIT 1"
             ),
-            params![legacy_before, &now, &now],
+            params![now, legacy_before],
         )
     }
 
