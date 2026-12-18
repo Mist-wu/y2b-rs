@@ -36,9 +36,6 @@ mod upload;
 
 pub(crate) use ai::read_api_key;
 pub use cc::{CC_INITIAL_DELAY_SECONDS, CC_MAX_ATTEMPTS};
-use subtitle_flow::{
-    expected_translation_provenance, translation_cache_paths, write_translation_provenance,
-};
 pub use upload::NEXT_BILIBILI_SUBMIT_AT;
 
 /// YouTube 的整数秒元数据与容器时长会有轻微舍入差异；超过这个范围通常意味着
@@ -724,130 +721,44 @@ impl Pipeline {
             None,
             false,
         )?;
-        if job.transfer_mode != TransferMode::Translated {
-            return self.run_direct(job, &meta, &work).await;
-        }
-
-        // 投稿失败重试（如 21566 冷却）：发布元数据已存在且能通过同一套校验时，
-        // 复用完整原片和翻译缓存，跳过重复翻译。无法修复的旧文案不走这条捷径。
-        // 仍须经过 download_video 的时长校验；此前只检查文件名存在，会把
-        // yt-dlp 跳过 HLS 分片后生成的残片直接上传。
-        let reusable_metadata = self
-            .db
-            .publication_metadata(&job.id)?
-            .as_ref()
-            .map(publication::accept_saved_publication)
-            .transpose()?
-            .flatten();
-        if let Some(metadata) = reusable_metadata {
+        // 各路径都经过 download_video 的缓存和完整性校验，统一保存原片路径和投稿计划。
+        let download = async {
             let video = self.download_video(&job.id, &job.url, &meta, &work).await?;
-            if metadata
-                != self
-                    .db
-                    .publication_metadata(&job.id)?
-                    .context("复用投稿文案时记录消失")?
-            {
-                self.db.save_publication_metadata(&job.id, &metadata)?;
-            }
-            self.db.event(
-                Some(&job.id),
-                "info",
-                "检测到已下载原片，跳过字幕翻译并重试投稿",
-            )?;
+            // 后续文案或字幕失败时，清理流程也需要知道已下载的原片路径。
             self.db
                 .set_job_paths(&job.id, Some(&video.to_string_lossy()))?;
-            return self
-                .queue_upload(
-                    job,
-                    &meta,
-                    &work,
-                    &video,
-                    TransferMode::Translated,
-                    JobStatus::Completed,
-                )
-                .await;
-        }
-
-        self.validate_subtitle_caches(&job.id, &meta.id, &work)?;
-        let video_fut = self.download_video(&job.id, &job.url, &meta, &work);
-        let subtitle_fut = async {
-            let result = self.prepare_translated_subtitle(job, &meta, &work).await;
-            // 本次运行可能刚识别出视频语言；缓存路径和 provenance 以识别后的语言为准。
-            let resolved = self.for_job(job)?.config;
-            let (_, translated, provenance_path) =
-                translation_cache_paths(&work, &meta.id, &resolved.translation.source_lang);
-            if translated.exists() {
-                let provenance = expected_translation_provenance(&resolved, &meta.id);
-                if let Err(error) = write_translation_provenance(&provenance_path, &provenance) {
-                    if result.is_ok() {
-                        return Err(error).context("写入翻译缓存 provenance 失败");
-                    }
-                    tracing::warn!(error = %error, "写入失败任务的翻译缓存 provenance 失败");
-                }
-            }
-            result
+            Ok::<_, anyhow::Error>(video)
         };
-        let (video, subtitle) = tokio::try_join!(video_fut, subtitle_fut)?;
-        self.db
-            .set_job_paths(&job.id, Some(&video.to_string_lossy()))?;
-        let Some(subtitle) = subtitle else {
-            // 无字幕时直传原片：之后用 `y2b subtitle` 命令补 CC 字幕。
-            self.publish_metadata(&job.id, TransferMode::Direct, &meta, None)
-                .await?;
-            let work = video.parent().context("视频文件没有工作目录")?;
-            return self
-                .queue_upload(
-                    job,
-                    &meta,
-                    work,
-                    &video,
+        let (video, mode, completion_status) = if self.saved_publication(&job.id)?.is_some() {
+            let video = download.await?;
+            self.db
+                .event(Some(&job.id), "info", "复用已校验的投稿文案")?;
+            (video, job.transfer_mode, JobStatus::Completed)
+        } else if job.transfer_mode == TransferMode::Direct {
+            let (video, _) = tokio::try_join!(
+                download,
+                self.publish_metadata(&job.id, TransferMode::Direct, &meta, None)
+            )?;
+            (video, TransferMode::Direct, JobStatus::Completed)
+        } else {
+            self.validate_subtitle_caches(&job.id, &meta.id, &work)?;
+            let (video, subtitle) = tokio::try_join!(
+                download,
+                self.prepare_subtitle_with_provenance(job, &meta, &work)
+            )?;
+            let (mode, status) = if subtitle.is_some() {
+                (TransferMode::Translated, JobStatus::Completed)
+            } else {
+                (
                     TransferMode::Direct,
                     JobStatus::UploadedOriginalPendingSubtitle,
                 )
-                .await;
+            };
+            self.publish_metadata(&job.id, mode, &meta, subtitle.as_deref())
+                .await?;
+            (video, mode, status)
         };
-        self.publish_metadata(&job.id, TransferMode::Translated, &meta, Some(&subtitle))
-            .await?;
-        self.queue_upload(
-            job,
-            &meta,
-            &work,
-            &video,
-            TransferMode::Translated,
-            JobStatus::Completed,
-        )
-        .await
-    }
-
-    async fn run_direct(&self, job: &Job, meta: &VideoMetadata, work: &Path) -> Result<()> {
-        let video_fut = self.download_video(&job.id, &job.url, meta, work);
-        let metadata_fut = self.publish_metadata(&job.id, TransferMode::Direct, meta, None);
-        let (video, _) = tokio::try_join!(video_fut, metadata_fut)?;
-        self.db
-            .set_job_paths(&job.id, Some(&video.to_string_lossy()))?;
-        let work = video.parent().context("视频文件没有工作目录")?;
-        self.queue_upload(
-            job,
-            meta,
-            work,
-            &video,
-            TransferMode::Direct,
-            JobStatus::Completed,
-        )
-        .await
-    }
-
-    /// 下载封面并把投稿计划持久化入队。
-    async fn queue_upload(
-        &self,
-        job: &Job,
-        meta: &VideoMetadata,
-        work: &Path,
-        video: &Path,
-        mode: TransferMode,
-        completion_status: JobStatus,
-    ) -> Result<()> {
-        let cover = self.download_cover(&job.id, meta, work).await?;
+        let cover = self.download_cover(&job.id, &meta, &work).await?;
         self.db.queue_claimed_prepared_upload(
             &job.id,
             &PreparedUpload::Submission {
@@ -1023,11 +934,9 @@ impl Pipeline {
         Ok(())
     }
 
-    fn after_upload(&self, job_id: &str, raw: Option<&Path>) -> Result<()> {
+    fn after_upload(&self, job_id: &str) -> Result<()> {
         if self.config.storage.delete_large_after_upload {
-            if let Some(path) = raw.filter(|p| p.exists()) {
-                fs::remove_file(path)?;
-            }
+            self.cleanup_large(job_id)?;
             self.db
                 .event(Some(job_id), "info", "上传成功，已清理大型视频文件")?;
         }

@@ -154,21 +154,6 @@ pub(super) fn parse_publication_metadata(value: &Value) -> Result<PublicationMet
     })
 }
 
-/// 对已落库的元数据重新跑一遍解析期的清洗，尽量把它救回可投稿状态。
-/// 已落库文案能直接用就用，能清洗就先落库；两边都失败时返回 `None`，调用方重新准备。
-pub(super) fn accept_saved_publication(
-    metadata: &PublicationMetadata,
-) -> Result<Option<PublicationMetadata>> {
-    if validate_publication_metadata(metadata).is_ok() {
-        return Ok(Some(metadata.clone()));
-    }
-    let repaired = repair_publication_metadata(metadata);
-    if validate_publication_metadata(&repaired).is_ok() {
-        return Ok(Some(repaired));
-    }
-    Ok(None)
-}
-
 pub(super) fn payload_with_feedback(base: &Value, feedback: &str, budget: usize) -> Value {
     if feedback.is_empty() {
         return base.clone();
@@ -443,24 +428,30 @@ pub(super) fn build_upload_args(
 }
 
 impl Pipeline {
+    // 准备、重试和上传边界共用同一套旧文案校验和修复规则。
+    pub(super) fn saved_publication(&self, job_id: &str) -> Result<Option<PublicationMetadata>> {
+        let Some(saved) = self.db.publication_metadata(job_id)? else {
+            return Ok(None);
+        };
+        if validate_publication_metadata(&saved).is_ok() {
+            return Ok(Some(saved));
+        }
+        let repaired = repair_publication_metadata(&saved);
+        if validate_publication_metadata(&repaired).is_err() {
+            tracing::warn!(job_id, "已保存的投稿元数据无法清洗通过校验，需要重新准备");
+            return Ok(None);
+        }
+        self.db.save_publication_metadata(job_id, &repaired)?;
+        Ok(Some(repaired))
+    }
+
     pub(super) async fn publish_metadata(
         &self,
         job_id: &str,
         mode: TransferMode,
         meta: &VideoMetadata,
         cues: Option<&[Cue]>,
-    ) -> Result<PublicationMetadata> {
-        if let Some(saved) = self.db.publication_metadata(job_id)? {
-            // 已落库的元数据可能是在清洗/校验规则收紧之前写入的。能就地清洗就复用，
-            // 否则丢弃重新生成——否则每次重试都拿同一份坏数据失败，直到进死信。
-            if let Some(accepted) = accept_saved_publication(&saved)? {
-                if accepted != saved {
-                    self.db.save_publication_metadata(job_id, &accepted)?;
-                }
-                return Ok(accepted);
-            }
-            tracing::warn!(job_id, "已保存的投稿元数据无法清洗通过校验，重新生成");
-        }
+    ) -> Result<()> {
         let budget = self.ai_token_budget()?;
         let mut stage = self.ai_stage(job_id, "publish_metadata", &self.config.ai.model)?;
         let base_payload = build_publication_payload(mode, meta, cues, budget)?;
@@ -516,7 +507,7 @@ impl Pipeline {
                 return Err(stage.fail(error, duration_ms, 0));
             }
             stage.finish("completed", duration_ms, 0, Some(&detail))?;
-            return Ok(metadata);
+            return Ok(());
         }
         unreachable!("publish_metadata 重试循环必须收敛")
     }
@@ -631,7 +622,8 @@ mod tests {
             ..parsed
         };
         assert!(validate_publication_metadata(&saved).is_err());
-        let accepted = accept_saved_publication(&saved).unwrap().unwrap();
+        let accepted = repair_publication_metadata(&saved);
+        validate_publication_metadata(&accepted).unwrap();
         assert_eq!(accepted.tags, vec![CORE_TAG.to_string()]);
     }
 }

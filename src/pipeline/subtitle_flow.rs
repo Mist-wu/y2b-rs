@@ -821,6 +821,29 @@ impl Pipeline {
         Ok(())
     }
 
+    pub(super) async fn prepare_subtitle_with_provenance(
+        &self,
+        job: &Job,
+        meta: &VideoMetadata,
+        work: &Path,
+    ) -> Result<Option<Vec<Cue>>> {
+        let result = self.prepare_translated_subtitle(job, meta, work).await;
+        // 本次运行可能刚识别出视频语言；缓存路径和 provenance 以识别后的语言为准。
+        let resolved = self.for_job(job)?.config;
+        let (_, translated, provenance_path) =
+            translation_cache_paths(work, &meta.id, &resolved.translation.source_lang);
+        if translated.exists() {
+            let provenance = expected_translation_provenance(&resolved, &meta.id);
+            if let Err(error) = write_translation_provenance(&provenance_path, &provenance) {
+                if result.is_ok() {
+                    return Err(error).context("写入翻译缓存 provenance 失败");
+                }
+                tracing::warn!(error = %error, "写入失败任务的翻译缓存 provenance 失败");
+            }
+        }
+        result
+    }
+
     /// 复用完整缓存，缺失时下载字幕或续传翻译批次。
     /// 配置的源语言没有字幕轨、而视频有其他语言的原声字幕时，改用该语言重走一遍。
     pub(super) async fn prepare_translated_subtitle(

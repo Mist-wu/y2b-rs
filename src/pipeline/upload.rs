@@ -406,16 +406,9 @@ impl Pipeline {
         let cover = PathBuf::from(cover_path);
         ensure_prepared_file(&video, "视频")?;
         ensure_prepared_file(&cover, "封面")?;
-        let saved = self
-            .db
-            .publication_metadata(&job.id)?
-            .with_context(|| format!("待上传任务 {} 缺少投稿元数据", job.id))?;
-        let Some(publication) = super::publication::accept_saved_publication(&saved)? else {
-            bail!("待上传任务 {} 的投稿文案无法修复，需要重新准备", job.id)
-        };
-        if publication != saved {
-            self.db.save_publication_metadata(&job.id, &publication)?;
-        }
+        let publication = self
+            .saved_publication(&job.id)?
+            .with_context(|| format!("待上传任务 {} 缺少有效投稿文案，需要重新准备", job.id))?;
         let meta = self
             .db
             .source_metadata(&job.id)?
@@ -489,8 +482,7 @@ impl Pipeline {
             self.db
                 .event(Some(&job.id), "info", "已投稿，等待自动补交中文 CC 字幕")?;
         }
-        let (raw, _, _) = self.db.job_paths(&job.id)?;
-        if let Err(error) = self.after_upload(&job.id, raw.as_deref().map(Path::new)) {
+        if let Err(error) = self.after_upload(&job.id) {
             tracing::warn!(job_id = %job.id, error = %error, "上传成功后的文件清理失败");
             self.db.event(
                 Some(&job.id),
@@ -518,102 +510,70 @@ impl Pipeline {
             .args(build_upload_args(publication, meta))
             .arg("--cover")
             .arg(cover);
-        match run_monitored(cmd, Duration::from_secs(14400)).await {
-            Ok(output) => {
-                let merged = output.stdout.clone() + "\n" + &output.stderr;
-                match parse_biliup_submission(&merged) {
-                    Some(BiliupSubmissionResponse::Accepted(bvid)) => {
-                        stage.finish(
-                            "completed",
-                            output.duration_ms,
-                            output.peak_rss_kib,
-                            Some(&bvid),
-                        )?;
-                        Ok(bvid)
-                    }
-                    Some(BiliupSubmissionResponse::Rejected(code)) => {
-                        let error = BiliupRejectedError {
-                            detail: format!("biliup 投稿被平台拒绝: code={code}"),
-                        };
-                        Err(stage.fail(error.into(), output.duration_ms, output.peak_rss_kib))
-                    }
-                    Some(BiliupSubmissionResponse::AcceptedWithoutBvid) => {
-                        let error = UploadUncertainError {
-                            detail: "biliup 返回成功响应，但响应中没有合法 BVID".into(),
-                        };
-                        Err(stage.fail(error.into(), output.duration_ms, output.peak_rss_kib))
-                    }
-                    None => {
-                        let error = UploadUncertainError {
-                            detail: "biliup 退出成功，但没有可验证的结构化投稿响应".into(),
-                        };
-                        Err(stage.fail(error.into(), output.duration_ms, output.peak_rss_kib))
-                    }
-                }
-            }
-            Err(error) => {
-                if let Some(failure) = error.downcast_ref::<ProcessFailure>() {
-                    let output = failure.output();
-                    let merged = output.stdout.clone() + "\n" + &output.stderr;
-                    match parse_biliup_submission(&merged) {
-                        Some(BiliupSubmissionResponse::Accepted(bvid)) => {
-                            stage.finish(
-                                "completed",
-                                output.duration_ms,
-                                output.peak_rss_kib,
-                                Some(&bvid),
-                            )?;
-                            return Ok(bvid);
-                        }
-                        Some(BiliupSubmissionResponse::Rejected(code)) => {
-                            let rejected = BiliupRejectedError {
-                                detail: format!("biliup 投稿被平台拒绝: code={code}: {error}"),
-                            };
-                            return Err(stage.fail(
-                                rejected.into(),
-                                output.duration_ms,
-                                output.peak_rss_kib,
-                            ));
-                        }
-                        Some(BiliupSubmissionResponse::AcceptedWithoutBvid) => {}
-                        // 被信号杀死的进程可能来不及打印投稿响应，只认自行退出。
-                        None if failure.code().is_some() && failed_before_submission(&merged) => {
-                            let interrupted = BiliupRejectedError {
-                                detail: format!("biliup 分片上传中断，稿件尚未提交: {error}"),
-                            };
-                            return Err(stage.fail(
-                                interrupted.into(),
-                                output.duration_ms,
-                                output.peak_rss_kib,
-                            ));
-                        }
-                        None => {}
-                    }
-                }
-                if error.to_string().contains("启动子进程失败") {
+        let execution = run_monitored(cmd, Duration::from_secs(14400)).await;
+        let (output, failure) = match &execution {
+            Ok(output) => (output, None),
+            Err(error) => match error.downcast_ref::<ProcessFailure>() {
+                Some(failure) => (failure.output(), Some(failure)),
+                None if error.to_string().starts_with("启动子进程失败") => {
                     let rejected = BiliupRejectedError {
                         detail: format!("biliup 未启动，未产生投稿: {error:#}"),
                     };
                     return Err(stage.fail_now(rejected.into(), 0));
                 }
-                let uncertain = UploadUncertainError {
-                    detail: format!("biliup 执行中断，无法确认平台是否已接受投稿: {error:#}"),
-                };
-                Err(stage.fail_now(uncertain.into(), 0))
+                None => {
+                    let uncertain = UploadUncertainError {
+                        detail: format!("biliup 执行中断，无法确认平台是否已接受投稿: {error:#}"),
+                    };
+                    return Err(stage.fail_now(uncertain.into(), 0));
+                }
+            },
+        };
+        // 进程退出码不代表投稿结果。完整回收的两路输出都以平台响应为准。
+        let merged = format!("{}\n{}", output.stdout, output.stderr);
+        let error: anyhow::Error = match (parse_biliup_submission(&merged), failure) {
+            (Some(BiliupSubmissionResponse::Accepted(bvid)), _) => {
+                stage.finish(
+                    "completed",
+                    output.duration_ms,
+                    output.peak_rss_kib,
+                    Some(&bvid),
+                )?;
+                return Ok(bvid);
             }
-        }
+            (Some(BiliupSubmissionResponse::Rejected(code)), failure) => {
+                let mut detail = format!("biliup 投稿被平台拒绝: code={code}");
+                if let Some(failure) = failure {
+                    detail.push_str(&format!(": {failure}"));
+                }
+                BiliupRejectedError { detail }.into()
+            }
+            (Some(BiliupSubmissionResponse::AcceptedWithoutBvid), _) => UploadUncertainError {
+                detail: "biliup 返回成功响应，但响应中没有合法 BVID".into(),
+            }
+            .into(),
+            // 被信号杀死的进程可能来不及打印投稿响应，只认自行退出。
+            (None, Some(failure))
+                if failure.code().is_some() && failed_before_submission(&merged) =>
+            {
+                BiliupRejectedError {
+                    detail: format!("biliup 分片上传中断，稿件尚未提交: {failure}"),
+                }
+                .into()
+            }
+            (None, Some(failure)) => UploadUncertainError {
+                detail: format!("biliup 执行中断，无法确认平台是否已接受投稿: {failure}"),
+            }
+            .into(),
+            (None, None) => UploadUncertainError {
+                detail: "biliup 退出成功，但没有可验证的结构化投稿响应".into(),
+            }
+            .into(),
+        };
+        Err(stage.fail(error, output.duration_ms, output.peak_rss_kib))
     }
 
-    pub(super) async fn wait_for_bilibili_submission(&self, job_id: &str) -> Result<bool> {
-        self.wait_for_bilibili_submission_with_poll(job_id, Duration::from_secs(2))
-            .await
-    }
-
-    pub(super) async fn wait_for_bilibili_submission_with_poll(
-        &self,
-        job_id: &str,
-        poll_interval: Duration,
-    ) -> Result<bool> {
+    async fn wait_for_bilibili_submission(&self, job_id: &str) -> Result<bool> {
         let Some(value) = self.db.get_setting(NEXT_BILIBILI_SUBMIT_AT)? else {
             return Ok(true);
         };
@@ -635,7 +595,6 @@ impl Pipeline {
                 wait.as_secs().div_ceil(60)
             ),
         )?;
-        let poll_interval = poll_interval.max(Duration::from_millis(1));
         loop {
             let job = self
                 .db
@@ -658,7 +617,7 @@ impl Pipeline {
             if remaining.is_zero() {
                 return Ok(true);
             }
-            sleep(remaining.min(poll_interval)).await;
+            sleep(remaining.min(Duration::from_secs(2))).await;
         }
     }
 
@@ -864,6 +823,56 @@ mod tests {
         .unwrap();
         let job = db.get_job(&id).unwrap().unwrap();
         (id, job)
+    }
+
+    #[tokio::test]
+    async fn uploader_distinguishes_platform_result_from_exit_status() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Database::open(&dir.path().join("state.db"))?;
+        let (id, _) = ready_job(&db, dir.path(), "exit-status");
+        let mut config = Config::default();
+        let tool = dir.path().join("mock-uploader");
+        config.bilibili.biliup = tool.to_string_lossy().into_owned();
+        let pipeline = Pipeline::new(config, db);
+        let publication = PublicationMetadata {
+            title: "标题".into(),
+            dynamic: "动态".into(),
+            tags: vec!["荒野乱斗".into()],
+            tid: 172,
+            raw_json: "{}".into(),
+        };
+        let meta = crate::pipeline::testing::metadata();
+        let upload = || pipeline.upload(&id, dir.path(), &publication, &meta, dir.path());
+        for exit in ["exit 0", "exit 1"] {
+            executable(
+                &tool,
+                &format!(
+                    r#"#!/bin/sh
+echo '{{"code":0,"data":{{"bvid":"BV17x411w7KC"}}}}' >&2
+{exit}"#
+                ),
+            );
+            assert_eq!(upload().await?, "BV17x411w7KC");
+            executable(
+                &tool,
+                &format!(
+                    r#"#!/bin/sh
+echo '{{"code":21566,"data":null}}'
+{exit}"#
+                ),
+            );
+            assert!(upload().await.unwrap_err().is::<BiliupRejectedError>());
+        }
+        for (exit, uncertain) in [("exit 1", false), ("kill -TERM $$", true), ("exit 0", true)] {
+            executable(
+                &tool,
+                &format!("#!/bin/sh\necho 'Error: uploadId=test&partNumber=2' >&2\n{exit}"),
+            );
+            let error = upload().await.unwrap_err();
+            assert_eq!(is_upload_uncertain(&error), uncertain);
+            assert_eq!(error.is::<BiliupRejectedError>(), !uncertain);
+        }
+        Ok(())
     }
 
     #[tokio::test]
