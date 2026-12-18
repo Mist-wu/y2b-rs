@@ -1497,86 +1497,55 @@ fn disabled_channel_jobs_are_not_uploaded() {
 }
 
 #[test]
-fn permanent_blocks_cover_discovery_retry_and_already_prepared_uploads() -> Result<()> {
+fn v27_removes_legacy_blocks_without_requeuing_paused_or_seen_videos() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("state.db");
-    let list = path.with_added_extension("blocked-videos");
     let db = Database::open(&path)?;
-    let video = "aBCde_123-4";
-    let url = "https://youtu.be/aBCde_123-4";
-    let id = maintenance_test_job(&db, video);
+    let id = maintenance_test_job(&db, "pausedVID00");
     db.conn()
-        .execute("UPDATE jobs SET status='dead_letter' WHERE id=?", [&id])?;
-    let candidate = || NewVideoCandidate {
-        video_id: video,
-        channel_id: None,
-        url,
-        title: None,
-        published_at: None,
-        source: CandidateSource::Websub,
-    };
-    assert!(db.insert_video_candidate(candidate())?);
-    let pending = db.due_video_candidates(Utc::now(), 1)?.remove(0);
+        .execute("UPDATE jobs SET status='paused' WHERE id=?", [&id])?;
+    db.conn().execute_batch(
+        "DELETE FROM schema_migrations WHERE version>26;
+         CREATE TABLE blocked_videos(video_id TEXT PRIMARY KEY);
+         INSERT INTO blocked_videos VALUES('manualVID00');
+         INSERT INTO video_candidates(video_id,url,source,discovered_at,gate_state)
+            VALUES('seenVIDEO00','test','websub',CURRENT_TIMESTAMP,'promoted');
+         CREATE TRIGGER skip_blocked_candidate BEFORE INSERT ON video_candidates
+            BEGIN SELECT RAISE(IGNORE); END;
+         CREATE TRIGGER reject_blocked_job BEFORE INSERT ON jobs
+            BEGIN SELECT RAISE(ABORT,'blocked'); END;
+         CREATE TRIGGER reject_blocked_upload BEFORE INSERT ON upload_attempts
+            BEGIN SELECT RAISE(ABORT,'blocked'); END;",
+    )?;
     drop(db);
-
-    std::fs::write(&list, format!("{video}\n{video}\n"))?;
-    let db = Database::open(&path)?;
-    assert!(
-        db.retry_job(&id)
-            .unwrap_err()
-            .to_string()
-            .contains("永久禁止投稿")
-    );
-    assert!(!db.promote_video_candidate(&pending, None, Some(Utc::now()))?);
-    assert!(db.publication_block(video, None)?.is_some());
-    db.conn()
-        .execute("UPDATE jobs SET status='ready_to_upload' WHERE id=?", [&id])?;
-    assert!(db.begin_prepared_upload(&id)?.is_none());
-    assert_eq!(db.get_job(&id)?.unwrap().status, JobStatus::Paused);
-    assert!(db.conn().execute(
-        "INSERT INTO upload_attempts(id,job_id,status,started_at) VALUES('test',?,'running',CURRENT_TIMESTAMP)", [&id]
-    ).unwrap_err().to_string().contains("永久禁止投稿"));
-    db.conn().execute("DELETE FROM jobs WHERE id=?", [&id])?;
-    db.conn()
-        .execute("DELETE FROM video_candidates WHERE video_id=?", [video])?;
-    drop(db);
-    std::fs::remove_file(list)?;
-    let db = Database::open(&path)?;
-    assert!(!db.insert_video_candidate(candidate())?);
-    assert!(db.due_video_candidates(Utc::now(), 1)?.is_empty());
-    assert!(
-        db.create_job(NewJob {
+    std::fs::write(path.with_added_extension("blocked-videos"), "manualVID00\n")?;
+    for _ in 0..2 {
+        let db = Database::open(&path)?;
+        assert_eq!(db.schema_version()?, CURRENT_SCHEMA_VERSION);
+        assert_eq!(db.conn().query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name IN
+             ('blocked_videos','skip_blocked_candidate','reject_blocked_job','reject_blocked_upload')",
+            [], |r|r.get::<_,i64>(0))?,0);
+        db.recover_incomplete_jobs()?;
+        assert_eq!(db.get_job(&id)?.unwrap().status, JobStatus::Paused);
+        assert!(db.claim_next_prepare_job()?.is_none());
+        assert!(db.next_ready_to_upload_job()?.is_none());
+        assert!(!db.insert_video_candidate(NewVideoCandidate {
+            video_id: "seenVIDEO00",
             channel_id: None,
-            video_id: video,
-            url,
+            url: "test",
             title: None,
-            published: Some(Utc::now()),
-            updated: None,
-            transfer_mode: TransferMode::Translated,
-        })
-        .unwrap_err()
-        .to_string()
-        .contains("永久禁止投稿")
-    );
-    let allowed = maintenance_test_job(&db, "ABCde_123-4");
+            published_at: None,
+            source: CandidateSource::Websub,
+        })?);
+        assert!(db.due_video_candidates(Utc::now(), 10)?.is_empty());
+    }
+    let db = Database::open(&path)?;
+    let manual = maintenance_test_job(&db, "manualVID00");
     db.conn().execute(
         "UPDATE jobs SET status='ready_to_upload' WHERE id=?",
-        [&allowed],
+        [&manual],
     )?;
-    assert!(db.begin_prepared_upload(&allowed)?.is_some());
+    assert!(db.begin_prepared_upload(&manual)?.is_some());
     Ok(())
-}
-
-#[test]
-fn invalid_blocklist_rolls_back_the_whole_import() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("state.db");
-    let list = path.with_added_extension("blocked-videos");
-    std::fs::write(&list, "aBCde_123-4\n")?;
-    drop(Database::open(&path)?);
-    std::fs::write(&list, "ABCde_123-4\nbad\n")?;
-    assert!(Database::open(&path).is_err());
-    let db = Database::open_existing(&path)?;
-    assert!(db.ensure_video_allowed("aBCde_123-4").is_err());
-    db.ensure_video_allowed("ABCde_123-4")
 }

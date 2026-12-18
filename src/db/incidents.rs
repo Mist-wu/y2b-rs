@@ -1,22 +1,11 @@
 use super::{rows::*, *};
 
-pub(super) fn video_blocked(conn: &Connection, video_id: &str) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM blocked_videos WHERE video_id=?)",
-        [video_id],
-        |r| r.get(0),
-    )
-}
-
 /// 返回需要拦截的原因。有历史窗口时，发布时间缺失的任务也必须等待核对。
 pub(super) fn publication_block(
     conn: &Connection,
     video_id: &str,
     published: Option<DateTime<Utc>>,
 ) -> Result<Option<&'static str>> {
-    if video_blocked(conn, video_id)? {
-        return Ok(Some("该视频已永久禁止投稿"));
-    }
     let matched: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM upload_incidents i
          WHERE (?1 IS NULL OR (start_ms<=?1 AND ((end_ms IS NULL AND ?1<=?3) OR ?1<end_ms)))
@@ -36,14 +25,6 @@ pub(super) fn publication_block(
 }
 
 impl Database {
-    pub(crate) fn ensure_video_allowed(&self, video_id: &str) -> Result<()> {
-        anyhow::ensure!(
-            !video_blocked(&self.conn(), video_id)?,
-            "该视频已永久禁止投稿: {video_id}"
-        );
-        Ok(())
-    }
-
     pub fn record_incident(
         &self,
         start: DateTime<Utc>,

@@ -67,9 +67,6 @@ impl Database {
     }
 
     pub fn retry_job(&self, id: &str) -> Result<()> {
-        if let Some(job) = self.get_job(id)? {
-            self.ensure_video_allowed(&job.video_id)?;
-        }
         let changed = self.conn().execute(
             "UPDATE jobs SET status=CASE WHEN prepared_upload_json IS NOT NULL THEN 'ready_to_upload' ELSE 'queued' END,attempt=0,error=NULL,retry_at=NULL,updated_at=? \
              WHERE id=? AND (status IN ('dead_letter','failed') OR (status='paused' AND error IS NOT ?))",

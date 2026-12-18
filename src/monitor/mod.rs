@@ -163,8 +163,6 @@ impl Monitor {
         url: &str,
         transfer_mode: TransferMode,
     ) -> Result<EnqueueOutcome> {
-        let (video_id, _) = canonicalize_youtube_video_url(url)?;
-        self.db.ensure_video_allowed(&video_id)?;
         let (meta, _, _) = self.fetch_metadata(url).await?;
         validate_youtube_video_id(&meta.id)?;
         if let Some(job) = self.db.get_job_by_video_id(&meta.id)? {
