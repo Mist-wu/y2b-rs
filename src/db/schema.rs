@@ -5,15 +5,8 @@ impl Database {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(path)
-            .with_context(|| format!("打开数据库失败: {}", path.display()))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "busy_timeout", 5000)?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
-        let db = Self {
-            connection: Arc::new(Mutex::new(conn)),
-            claim_owner: Arc::from(Uuid::new_v4().to_string()),
-        };
+        let db = Self::connect(path)?;
+        db.conn().pragma_update(None, "journal_mode", "WAL")?;
         db.migrate()?;
         Ok(db)
     }
@@ -23,14 +16,7 @@ impl Database {
     /// 维护命令会与线上服务并行查询或只更新维护锁，不能顺带重跑整套迁移。
     pub fn open_existing(path: &Path) -> Result<Self> {
         anyhow::ensure!(path.is_file(), "数据库不存在: {}", path.display());
-        let conn = Connection::open(path)
-            .with_context(|| format!("打开数据库失败: {}", path.display()))?;
-        conn.pragma_update(None, "busy_timeout", 5000)?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
-        let db = Self {
-            connection: Arc::new(Mutex::new(conn)),
-            claim_owner: Arc::from(Uuid::new_v4().to_string()),
-        };
+        let db = Self::connect(path)?;
         let version = db.schema_version()?;
         anyhow::ensure!(
             version == CURRENT_SCHEMA_VERSION,
@@ -39,100 +25,77 @@ impl Database {
         Ok(db)
     }
 
+    fn connect(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path)
+            .with_context(|| format!("打开数据库失败: {}", path.display()))?;
+        conn.pragma_update(None, "busy_timeout", 5000)?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        Ok(Self {
+            connection: Arc::new(Mutex::new(conn)),
+            claim_owner: Arc::from(Uuid::new_v4().to_string()),
+        })
+    }
+
     fn migrate(&self) -> Result<()> {
-        self.conn().execute_batch(r#"
-        CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS channels(
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          youtube_channel_id TEXT NOT NULL UNIQUE,
-          name TEXT NOT NULL, url TEXT NOT NULL, feed_url TEXT NOT NULL,
-          enabled INTEGER NOT NULL DEFAULT 1,
-          transfer_mode TEXT NOT NULL DEFAULT 'translated', baseline_at TEXT,
-          priority TEXT NOT NULL DEFAULT 'normal',
-          last_checked_at TEXT, last_reconcile_at TEXT, last_error TEXT,
-          created_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS jobs(
-          id TEXT PRIMARY KEY, channel_id INTEGER REFERENCES channels(id),
-          video_id TEXT NOT NULL UNIQUE, url TEXT NOT NULL, title TEXT,
-          status TEXT NOT NULL, transfer_mode TEXT NOT NULL DEFAULT 'translated',
-          published_at TEXT, youtube_updated_at TEXT,
-          discovered_at TEXT NOT NULL, is_short INTEGER NOT NULL DEFAULT 0,
-          duration_seconds REAL, width INTEGER, height INTEGER, fps REAL,
-          bvid TEXT, append_to_bvid TEXT, provider TEXT, ai_model TEXT, thinking TEXT,
-          attempt INTEGER NOT NULL DEFAULT 0, error TEXT,
-          raw_video_path TEXT, rendered_path TEXT, subtitle_path TEXT,
-          created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, discovered_at);
-        CREATE TABLE IF NOT EXISTS stage_runs(
-          id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL REFERENCES jobs(id),
-          stage TEXT NOT NULL, status TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 1,
-          started_at TEXT NOT NULL, finished_at TEXT, duration_ms INTEGER,
-          peak_rss_kib INTEGER, provider TEXT, model TEXT, thinking TEXT, detail TEXT
-        );
-        CREATE INDEX IF NOT EXISTS idx_stage_job ON stage_runs(job_id, id);
-        CREATE TABLE IF NOT EXISTS ai_calls(
-          id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL REFERENCES jobs(id),
-          stage_run_id INTEGER REFERENCES stage_runs(id), task TEXT NOT NULL,
-          provider TEXT NOT NULL, model TEXT NOT NULL, thinking TEXT NOT NULL,
-          status TEXT NOT NULL DEFAULT 'success', error TEXT,
-          input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
-          reasoning_tokens INTEGER DEFAULT 0, cache_read_tokens INTEGER DEFAULT 0,
-          cache_write_tokens INTEGER DEFAULT 0, total_tokens INTEGER DEFAULT 0,
-          cost REAL, duration_ms INTEGER, input_json TEXT, output_json TEXT,
-          created_at TEXT NOT NULL, finished_at TEXT
-        );
-        CREATE TABLE IF NOT EXISTS events(
-          id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT, level TEXT NOT NULL,
-          message TEXT NOT NULL, created_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS commands(
-          id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT NOT NULL,
-          status TEXT NOT NULL DEFAULT 'queued', created_at TEXT NOT NULL, processed_at TEXT, error TEXT
-        );
-        CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
-        INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(1, CURRENT_TIMESTAMP);
-        "#)?;
-        // v2: ai_calls 记录完整请求/响应 JSON，便于审计与排障。
-        for column in ["input_json", "output_json"] {
-            if !self.has_column("ai_calls", column)? {
-                self.conn().execute(
-                    &format!("ALTER TABLE ai_calls ADD COLUMN {column} TEXT"),
-                    [],
-                )?;
-            }
-        }
-        self.conn()
-            .execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(2,CURRENT_TIMESTAMP)",[])?;
-        // v3: jobs 支持把翻译版追加到已投稿的原稿分P。
-        if !self.has_column("jobs", "append_to_bvid")? {
-            self.conn()
-                .execute("ALTER TABLE jobs ADD COLUMN append_to_bvid TEXT", [])?;
-        }
-        self.conn()
-            .execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(3,CURRENT_TIMESTAMP)",[])?;
-        // v4: channels/jobs 记录转移模式（direct 或 translated）。
-        for table in ["channels", "jobs"] {
-            if !self.has_column(table, "transfer_mode")? {
-                self.conn().execute(
-                    &format!("ALTER TABLE {table} ADD COLUMN transfer_mode TEXT NOT NULL DEFAULT 'translated'"),
-                    [],
-                )?;
-            }
-        }
-        self.conn()
-            .execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(4,CURRENT_TIMESTAMP)",[])?;
-        self.conn().execute_batch(
-            r#"
+        let mut connection = self.conn();
+        // v1–19 先补齐旧库缺的列，再创建依赖它们的索引。整批成功后才记录版本。
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch("
+            CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS channels(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              youtube_channel_id TEXT NOT NULL UNIQUE,
+              name TEXT NOT NULL, url TEXT NOT NULL, feed_url TEXT NOT NULL,
+              enabled INTEGER NOT NULL DEFAULT 1,
+              transfer_mode TEXT NOT NULL DEFAULT 'translated', baseline_at TEXT,
+              priority TEXT NOT NULL DEFAULT 'normal',
+              last_checked_at TEXT, last_reconcile_at TEXT, last_error TEXT,
+              created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS jobs(
+              id TEXT PRIMARY KEY, channel_id INTEGER REFERENCES channels(id),
+              video_id TEXT NOT NULL UNIQUE, url TEXT NOT NULL, title TEXT,
+              status TEXT NOT NULL, transfer_mode TEXT NOT NULL DEFAULT 'translated',
+              published_at TEXT, youtube_updated_at TEXT,
+              discovered_at TEXT NOT NULL, is_short INTEGER NOT NULL DEFAULT 0,
+              duration_seconds REAL, width INTEGER, height INTEGER, fps REAL,
+              bvid TEXT, append_to_bvid TEXT, provider TEXT, ai_model TEXT, thinking TEXT,
+              attempt INTEGER NOT NULL DEFAULT 0, error TEXT,
+              raw_video_path TEXT, rendered_path TEXT, subtitle_path TEXT,
+              created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS stage_runs(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL REFERENCES jobs(id),
+              stage TEXT NOT NULL, status TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 1,
+              started_at TEXT NOT NULL, finished_at TEXT, duration_ms INTEGER,
+              peak_rss_kib INTEGER, provider TEXT, model TEXT, thinking TEXT, detail TEXT
+            );
+            CREATE TABLE IF NOT EXISTS ai_calls(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL REFERENCES jobs(id),
+              stage_run_id INTEGER REFERENCES stage_runs(id), task TEXT NOT NULL,
+              provider TEXT NOT NULL, model TEXT NOT NULL, thinking TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'success', error TEXT,
+              input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
+              reasoning_tokens INTEGER DEFAULT 0, cache_read_tokens INTEGER DEFAULT 0,
+              cache_write_tokens INTEGER DEFAULT 0, total_tokens INTEGER DEFAULT 0,
+              cost REAL, duration_ms INTEGER, input_json TEXT, output_json TEXT,
+              created_at TEXT NOT NULL, finished_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS events(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT, level TEXT NOT NULL,
+              message TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS commands(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'queued', created_at TEXT NOT NULL, processed_at TEXT, error TEXT
+            );
+            CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS publication_metadata(
               job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
               title TEXT NOT NULL, dynamic TEXT NOT NULL, tags_json TEXT NOT NULL,
               tid INTEGER NOT NULL, raw_json TEXT NOT NULL, created_at TEXT NOT NULL,
               updated_at TEXT NOT NULL
             );
-            INSERT OR IGNORE INTO schema_migrations(version,applied_at)
-              VALUES(5,CURRENT_TIMESTAMP);
             CREATE TABLE IF NOT EXISTS ai_usage_rollups(
               job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
               input_tokens INTEGER NOT NULL DEFAULT 0,
@@ -144,47 +107,6 @@ impl Database {
               cost REAL,
               updated_at TEXT NOT NULL
             );
-            INSERT OR IGNORE INTO schema_migrations(version,applied_at)
-              VALUES(6,CURRENT_TIMESTAMP);
-            "#,
-        )?;
-        // v7: 上传调度器可在重启后直接恢复投稿，无需重新准备成片和来源元数据。
-        for column in ["source_metadata_json", "prepared_upload_json"] {
-            if !self.has_column("jobs", column)? {
-                self.conn()
-                    .execute(&format!("ALTER TABLE jobs ADD COLUMN {column} TEXT"), [])?;
-            }
-        }
-        self.conn()
-            .execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(7,CURRENT_TIMESTAMP)",[])?;
-        // v8: CC 字幕补交独立成队列，需要自己的重试计数和下次可领取时间。
-        // 旧行的 subtitle_retry_at 为 NULL，视为立即到期，各获得一次补交机会。
-        for (column, definition) in [
-            ("subtitle_attempt", "INTEGER NOT NULL DEFAULT 0"),
-            ("subtitle_retry_at", "TEXT"),
-        ] {
-            if !self.has_column("jobs", column)? {
-                self.conn().execute(
-                    &format!("ALTER TABLE jobs ADD COLUMN {column} {definition}"),
-                    [],
-                )?;
-            }
-        }
-        self.conn()
-            .execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(8,CURRENT_TIMESTAMP)",[])?;
-        // v9: 重试退避改为按尝试次数指数增长，需要显式的下次可领取时间。
-        // 旧行为 NULL，按迁移前的固定 10 分钟处理（见 retry_due_clause）。
-        if !self.has_column("jobs", "retry_at")? {
-            self.conn()
-                .execute("ALTER TABLE jobs ADD COLUMN retry_at TEXT", [])?;
-        }
-        self.conn()
-            .execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(9,CURRENT_TIMESTAMP)",[])?;
-        // v10: 永久超时长的视频不能只放在进程内 TTL；服务重启或 30 分钟后反复
-        // 拉元数据会浪费请求并放大 YouTube 429。记录判定时的上限；配置放宽后会
-        // 自动重新检查，而不是永久锁死。
-        self.conn().execute_batch(
-            r#"
             CREATE TABLE IF NOT EXISTS over_duration_videos(
               video_id TEXT PRIMARY KEY,
               channel_id INTEGER REFERENCES channels(id) ON DELETE SET NULL,
@@ -193,40 +115,10 @@ impl Database {
               created_at TEXT NOT NULL,
               updated_at TEXT NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_over_duration_channel
-              ON over_duration_videos(channel_id);
-            INSERT OR IGNORE INTO schema_migrations(version,applied_at)
-              VALUES(10,CURRENT_TIMESTAMP);
-            "#,
-        )?;
-        // v11: 发现调度和 RSS 熔断必须跨进程重启保留，避免 Restart=on-failure
-        // 每次都从满速请求重新开始。
-        for (column, definition) in [
-            ("next_poll_at", "TEXT"),
-            ("consecutive_failures", "INTEGER NOT NULL DEFAULT 0"),
-        ] {
-            if !self.has_column("channels", column)? {
-                self.conn().execute(
-                    &format!("ALTER TABLE channels ADD COLUMN {column} {definition}"),
-                    [],
-                )?;
-            }
-        }
-        self.conn().execute_batch(
-            r#"
             CREATE TABLE IF NOT EXISTS discovery_state(
               key TEXT PRIMARY KEY,
               value TEXT NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_channels_next_poll
-              ON channels(enabled, next_poll_at);
-            INSERT OR IGNORE INTO schema_migrations(version,applied_at)
-              VALUES(11,CURRENT_TIMESTAMP);
-            "#,
-        )?;
-        // v12: 所有发现源只写候选；独立 gate worker 统一做元数据与策略判定。
-        self.conn().execute_batch(
-            r#"
             CREATE TABLE IF NOT EXISTS video_candidates(
               video_id TEXT PRIMARY KEY,
               channel_id INTEGER REFERENCES channels(id),
@@ -240,143 +132,6 @@ impl Database {
               next_gate_at TEXT,
               last_error TEXT
             );
-            CREATE INDEX IF NOT EXISTS idx_video_candidates_gate
-              ON video_candidates(gate_state, next_gate_at, discovered_at);
-            INSERT OR IGNORE INTO schema_migrations(version,applied_at)
-              VALUES(12,CURRENT_TIMESTAMP);
-            "#,
-        )?;
-        // v13: 缓存 uploads 播放列表；配额数值继续放 discovery_state，便于原子更新。
-        if !self.has_column("channels", "uploads_playlist_id")? {
-            self.conn().execute(
-                "ALTER TABLE channels ADD COLUMN uploads_playlist_id TEXT",
-                [],
-            )?;
-        }
-        self.conn().execute(
-            "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(13,CURRENT_TIMESTAMP)",
-            [],
-        )?;
-        // v14: 每频道 WebSub 租约、HMAC secret 和不可猜回调路径。
-        for (column, definition) in [
-            ("websub_lease_expires_at", "TEXT"),
-            ("websub_secret", "TEXT"),
-            ("websub_callback_path", "TEXT"),
-        ] {
-            if !self.has_column("channels", column)? {
-                self.conn().execute(
-                    &format!("ALTER TABLE channels ADD COLUMN {column} {definition}"),
-                    [],
-                )?;
-            }
-        }
-        self.conn().execute_batch(
-            r#"
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_channels_websub_callback
-              ON channels(websub_callback_path)
-              WHERE websub_callback_path IS NOT NULL;
-            INSERT OR IGNORE INTO schema_migrations(version,applied_at)
-              VALUES(14,CURRENT_TIMESTAMP);
-            "#,
-        )?;
-        // v15: 每频道 Data API 预测调度、ETag、WebSub 最近推送，以及源语言标记。
-        for (column, definition) in [
-            ("next_data_api_poll_at", "TEXT"),
-            ("data_api_etag", "TEXT"),
-            ("websub_last_received_at", "TEXT"),
-        ] {
-            if !self.has_column("channels", column)? {
-                self.conn().execute(
-                    &format!("ALTER TABLE channels ADD COLUMN {column} {definition}"),
-                    [],
-                )?;
-            }
-        }
-        for (column, definition) in [
-            ("source_language", "TEXT"),
-            ("source_language_mismatch", "INTEGER NOT NULL DEFAULT 0"),
-        ] {
-            if !self.has_column("video_candidates", column)? {
-                self.conn().execute(
-                    &format!("ALTER TABLE video_candidates ADD COLUMN {column} {definition}"),
-                    [],
-                )?;
-            }
-        }
-        self.conn().execute_batch(
-            r#"
-            CREATE INDEX IF NOT EXISTS idx_channels_next_data_api_poll
-              ON channels(enabled, next_data_api_poll_at);
-            INSERT OR IGNORE INTO schema_migrations(version,applied_at)
-              VALUES(15,CURRENT_TIMESTAMP);
-            "#,
-        )?;
-        // v16: AI 审计先登记调用、再写回结果。即使 Pi 输出无法解析、进程失败或
-        // future 被取消，也会留下一条明确状态，而不是从费用统计中静默消失。
-        for (column, definition) in [
-            ("status", "TEXT NOT NULL DEFAULT 'success'"),
-            ("error", "TEXT"),
-            ("finished_at", "TEXT"),
-        ] {
-            if !self.has_column("ai_calls", column)? {
-                self.conn().execute(
-                    &format!("ALTER TABLE ai_calls ADD COLUMN {column} {definition}"),
-                    [],
-                )?;
-            }
-        }
-        self.conn().execute(
-            "UPDATE ai_calls SET finished_at=created_at WHERE finished_at IS NULL AND status='success'",
-            [],
-        )?;
-        self.conn().execute(
-            "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(16,CURRENT_TIMESTAMP)",
-            [],
-        )?;
-        // v17: 频道分为普通和优先两类。优先级同时控制发现轮询和任务队列顺序；
-        // 旧频道保持 normal，避免迁移后意外改变现有调度。
-        if !self.has_column("channels", "priority")? {
-            self.conn().execute(
-                "ALTER TABLE channels ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'",
-                [],
-            )?;
-        }
-        self.conn().execute_batch(
-            r#"
-            CREATE INDEX IF NOT EXISTS idx_channels_priority_next_poll
-              ON channels(enabled, priority, next_poll_at);
-            CREATE INDEX IF NOT EXISTS idx_channels_priority_next_data_api_poll
-              ON channels(enabled, priority, next_data_api_poll_at);
-            INSERT OR IGNORE INTO schema_migrations(version,applied_at)
-              VALUES(17,CURRENT_TIMESTAMP);
-            "#,
-        )?;
-        // v18: 准备与 CC 字幕 worker 使用数据库租约原子领取。这样 watch、run 和
-        // 手工 subtitle 命令并存时，同一任务也只会交给一个执行者。
-        for (column, definition) in [
-            ("claim_kind", "TEXT"),
-            ("claim_owner", "TEXT"),
-            ("claim_expires_at", "TEXT"),
-        ] {
-            if !self.has_column("jobs", column)? {
-                self.conn().execute(
-                    &format!("ALTER TABLE jobs ADD COLUMN {column} {definition}"),
-                    [],
-                )?;
-            }
-        }
-        self.conn().execute_batch(
-            r#"
-            CREATE INDEX IF NOT EXISTS idx_jobs_claim
-              ON jobs(status, claim_kind, claim_expires_at, discovered_at);
-            INSERT OR IGNORE INTO schema_migrations(version,applied_at)
-              VALUES(18,CURRENT_TIMESTAMP);
-            "#,
-        )?;
-        // v19: 每次真正调用 biliup 前持久化 attempt。进程在外部投稿与本地确认
-        // 之间退出时，任务进入 upload_uncertain，绝不自动重投。
-        self.conn().execute_batch(
-            r#"
             CREATE TABLE IF NOT EXISTS upload_attempts(
               id TEXT PRIMARY KEY,
               job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
@@ -385,18 +140,88 @@ impl Database {
               detail TEXT,
               started_at TEXT NOT NULL,
               finished_at TEXT
-            );
+            );")?;
+        add_columns(
+            &tx,
+            "jobs",
+            &[
+                ("append_to_bvid", "TEXT"),
+                ("transfer_mode", "TEXT NOT NULL DEFAULT 'translated'"),
+                ("source_metadata_json", "TEXT"),
+                ("prepared_upload_json", "TEXT"),
+                ("subtitle_attempt", "INTEGER NOT NULL DEFAULT 0"),
+                ("subtitle_retry_at", "TEXT"),
+                ("retry_at", "TEXT"),
+                ("claim_kind", "TEXT"),
+                ("claim_owner", "TEXT"),
+                ("claim_expires_at", "TEXT"),
+            ],
+        )?;
+        add_columns(
+            &tx,
+            "channels",
+            &[
+                ("transfer_mode", "TEXT NOT NULL DEFAULT 'translated'"),
+                ("next_poll_at", "TEXT"),
+                ("consecutive_failures", "INTEGER NOT NULL DEFAULT 0"),
+                ("uploads_playlist_id", "TEXT"),
+                ("websub_lease_expires_at", "TEXT"),
+                ("websub_secret", "TEXT"),
+                ("websub_callback_path", "TEXT"),
+                ("next_data_api_poll_at", "TEXT"),
+                ("data_api_etag", "TEXT"),
+                ("websub_last_received_at", "TEXT"),
+                ("priority", "TEXT NOT NULL DEFAULT 'normal'"),
+            ],
+        )?;
+        add_columns(
+            &tx,
+            "video_candidates",
+            &[
+                ("source_language", "TEXT"),
+                ("source_language_mismatch", "INTEGER NOT NULL DEFAULT 0"),
+            ],
+        )?;
+        add_columns(
+            &tx,
+            "ai_calls",
+            &[
+                ("input_json", "TEXT"),
+                ("output_json", "TEXT"),
+                ("status", "TEXT NOT NULL DEFAULT 'success'"),
+                ("error", "TEXT"),
+                ("finished_at", "TEXT"),
+            ],
+        )?;
+        tx.execute_batch("
+            UPDATE ai_calls SET finished_at=created_at WHERE finished_at IS NULL AND status='success';
+            CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, discovered_at);
+            CREATE INDEX IF NOT EXISTS idx_stage_job ON stage_runs(job_id, id);
+            CREATE INDEX IF NOT EXISTS idx_over_duration_channel
+              ON over_duration_videos(channel_id);
+            CREATE INDEX IF NOT EXISTS idx_channels_next_poll
+              ON channels(enabled, next_poll_at);
+            CREATE INDEX IF NOT EXISTS idx_video_candidates_gate
+              ON video_candidates(gate_state, next_gate_at, discovered_at);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_channels_websub_callback
+              ON channels(websub_callback_path)
+              WHERE websub_callback_path IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_channels_next_data_api_poll
+              ON channels(enabled, next_data_api_poll_at);
+            CREATE INDEX IF NOT EXISTS idx_channels_priority_next_poll
+              ON channels(enabled, priority, next_poll_at);
+            CREATE INDEX IF NOT EXISTS idx_channels_priority_next_data_api_poll
+              ON channels(enabled, priority, next_data_api_poll_at);
+            CREATE INDEX IF NOT EXISTS idx_jobs_claim
+              ON jobs(status, claim_kind, claim_expires_at, discovered_at);
             CREATE INDEX IF NOT EXISTS idx_upload_attempts_job
-              ON upload_attempts(job_id, started_at DESC);
-            "#,
-        )?;
-        self.conn().execute(
-            "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(19,CURRENT_TIMESTAMP)",
-            [],
-        )?;
+              ON upload_attempts(job_id, started_at DESC);")?;
+        for version in 1..=19 {
+            tx.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(?,CURRENT_TIMESTAMP)", [version])?;
+        }
+        tx.commit()?;
         // v20: 一个 BVID 只能归属一个任务。NULL 表示尚未投稿，不参与唯一性约束。
         // 先单独检查历史重复值，避免把 SQLite 的索引错误直接暴露给运维人员。
-        let mut connection = self.conn();
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let duplicate: Option<(String, i64)> = tx
             .query_row(
@@ -479,34 +304,15 @@ impl Database {
         )?;
         // v21 live_once 可能遗留 2099 年的永久投稿窗口。迁移时恢复它之前保存的
         // 冷却时间，并把持有者转换成五分钟租约；即使旧进程已经崩溃也会自然失效。
-        let legacy_owner: Option<String> = tx
-            .query_row(
-                "SELECT value FROM settings WHERE key=?",
-                [LEGACY_BILIBILI_UPLOAD_HOLD_OWNER],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(legacy_owner) = legacy_owner {
-            let previous_json: Option<String> = tx
-                .query_row(
-                    "SELECT value FROM settings WHERE key=?",
-                    [LEGACY_BILIBILI_UPLOAD_HOLD_PREVIOUS],
-                    |row| row.get(0),
-                )
-                .optional()?;
+        if let Some(legacy_owner) = setting_value(&tx, LEGACY_BILIBILI_UPLOAD_HOLD_OWNER)? {
+            let previous_json = setting_value(&tx, LEGACY_BILIBILI_UPLOAD_HOLD_PREVIOUS)?;
             let previous_deadline = previous_json
                 .as_deref()
                 .map(serde_json::from_str::<Option<String>>)
                 .transpose()
                 .context("迁移 v22 失败：旧 live_once 投稿窗口的 previous 值无效")?
                 .flatten();
-            let current_deadline: Option<String> = tx
-                .query_row(
-                    "SELECT value FROM settings WHERE key=?",
-                    [NEXT_BILIBILI_SUBMIT_AT],
-                    |row| row.get(0),
-                )
-                .optional()?;
+            let current_deadline = setting_value(&tx, NEXT_BILIBILI_SUBMIT_AT)?;
             if current_deadline.as_deref() == Some(LEGACY_BILIBILI_UPLOAD_HOLD_UNTIL) {
                 if let Some(previous_deadline) = previous_deadline {
                     tx.execute(
@@ -552,13 +358,7 @@ impl Database {
         }
         // 补齐曾经直接记录最新版本的数据库，使迁移历史连续。
         tx.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(22,CURRENT_TIMESTAMP)", [])?;
-        if !tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('channels') WHERE name='source_lang')",
-            [],
-            |row| row.get::<_, bool>(0),
-        )? {
-            tx.execute("ALTER TABLE channels ADD COLUMN source_lang TEXT", [])?;
-        }
+        add_columns(&tx, "channels", &[("source_lang", "TEXT")])?;
         tx.execute(
             "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(23,CURRENT_TIMESTAMP)",
             [],
@@ -612,16 +412,6 @@ impl Database {
         self.connection.lock().expect("database mutex poisoned")
     }
 
-    /// 判断表是否已含某列（用于幂等迁移）。
-    fn has_column(&self, table: &str, column: &str) -> Result<bool> {
-        let c = self.conn();
-        let mut q = c.prepare(&format!("PRAGMA table_info({table})"))?;
-        let names = q
-            .query_map([], |r| r.get::<_, String>(1))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(names.iter().any(|name| name == column))
-    }
-
     pub fn integrity_check(&self) -> Result<String> {
         Ok(self
             .conn()
@@ -634,6 +424,23 @@ impl Database {
             |r| r.get(0),
         )?)
     }
+}
+
+// 表名和列定义只来自上面的静态迁移清单。
+fn add_columns(conn: &Connection, table: &str, columns: &[(&str, &str)]) -> Result<()> {
+    let existing = conn
+        .prepare("SELECT name FROM pragma_table_info(?)")?
+        .query_map([table], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for &(name, definition) in columns {
+        if !existing.iter().any(|column| column == name) {
+            conn.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN {name} {definition}"),
+                [],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn normalize_sql_timestamps(connection: &mut Connection) -> Result<()> {

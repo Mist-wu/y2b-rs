@@ -1384,7 +1384,9 @@ fn sparse_database_is_compacted_without_losing_rows() {
             "CREATE TABLE filler(body TEXT);
              WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<400)
              INSERT INTO filler SELECT hex(randomblob(4096)) FROM n;
-             DELETE FROM filler WHERE rowid>1;",
+             DELETE FROM filler WHERE rowid>1;
+             -- 测量主库文件前先把 WAL 写回，不能依赖建表时恰好触发自动检查点。
+             PRAGMA wal_checkpoint(TRUNCATE);",
         )
         .unwrap();
     let before = std::fs::metadata(&path).unwrap().len();
