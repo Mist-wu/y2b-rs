@@ -22,7 +22,6 @@ source "$script_dir/service-health.sh"
 prepare_service_health_check
 
 temp_db=
-check_output=
 old_backup=
 had_old=false
 replacement_done=false
@@ -30,7 +29,6 @@ service_state_recorded=false
 was_active=false
 
 cleanup_temporary_files() {
-  [[ -z "$check_output" ]] || rm -f -- "$check_output"
   [[ -z "$temp_db" || ! -e "$temp_db" ]] || rm -f -- "$temp_db"
   if [[ -n "$old_backup" && "$had_old" != true ]]; then
     rm -f -- "$old_backup"
@@ -84,22 +82,6 @@ rollback_on_error() {
 trap rollback_on_error EXIT
 trap 'exit 130' INT TERM
 
-check_integrity() {
-  local target=$1
-  check_output=$(mktemp "$state_dir/.state.db.integrity.XXXXXXXX")
-  if ! "$sqlite3_cmd" "$target" 'PRAGMA integrity_check;' >"$check_output"; then
-    echo "SQLite 完整性检查执行失败: $target" >&2
-    return 1
-  fi
-  # sqlite3 即使发现损坏也可能以 0 退出，必须严格匹配唯一一行 `ok`。
-  if ! cmp -s <(printf 'ok\n') "$check_output"; then
-    echo "SQLite 完整性检查未返回唯一一行 ok: $target" >&2
-    return 1
-  fi
-  rm -f -- "$check_output"
-  check_output=
-}
-
 read_schema() {
   "$sqlite3_cmd" "$1" 'SELECT MAX(version) FROM schema_migrations;'
 }
@@ -144,7 +126,7 @@ fi
 temp_db=$(mktemp "$state_dir/.state.db.restore.XXXXXXXX")
 cp -- "$backup" "$temp_db"
 chmod 0600 "$temp_db"
-check_integrity "$temp_db"
+check_integrity "$sqlite3_cmd" "$temp_db"
 key_table_count=$(
   "$sqlite3_cmd" "$temp_db" \
     "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('schema_migrations','channels','jobs','settings');"
@@ -230,7 +212,7 @@ done
   echo "恢复后 schema 版本为 ${migrated_schema:-不可读}，期望 $expected_schema" >&2
   exit 1
 }
-check_integrity "$database"
+check_integrity "$sqlite3_cmd" "$database"
 
 if [[ "$was_active" == true ]]; then
   wait_for_restored_service

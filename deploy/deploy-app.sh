@@ -201,14 +201,12 @@ migration_backup=
 baseline_backup=
 baseline_path="$state_dir/dependency-baseline.json"
 backup_temp=
-integrity_output=
 rollback_temp=
 alias_temporaries=()
 quarantines=()
 
 cleanup_temporary_files() {
   [[ -z "$backup_temp" || ! -e "$backup_temp" ]] || rm -f -- "$backup_temp"
-  [[ -z "$integrity_output" || ! -e "$integrity_output" ]] || rm -f -- "$integrity_output"
   [[ -z "$rollback_temp" || ! -e "$rollback_temp" ]] || rm -f -- "$rollback_temp"
   [[ ! -e "$staging_dir" ]] || rm -rf -- "$staging_dir"
   rm -f -- "$current_temp" "$unit_temp"
@@ -216,22 +214,6 @@ cleanup_temporary_files() {
   for temporary in "${alias_temporaries[@]}"; do
     [[ ! -e "$temporary" && ! -L "$temporary" ]] || rm -f -- "$temporary"
   done
-}
-
-check_integrity() {
-  local target=$1
-  integrity_output=$(mktemp "$state_dir/.deploy-integrity.XXXXXXXX")
-  if ! "$sqlite3_cmd" "$target" 'PRAGMA integrity_check;' >"$integrity_output"; then
-    echo "SQLite 完整性检查执行失败: $target" >&2
-    return 1
-  fi
-  # sqlite3 发现损坏时也可能返回 0，必须严格匹配唯一一行 `ok`。
-  if ! cmp -s <(printf 'ok\n') "$integrity_output"; then
-    echo "SQLite 完整性检查未返回唯一一行 ok: $target" >&2
-    return 1
-  fi
-  rm -f -- "$integrity_output"
-  integrity_output=
 }
 
 atomic_set_current() {
@@ -278,7 +260,7 @@ restore_database() {
   rollback_temp=$(mktemp "$state_dir/.state.db.deploy-rollback.XXXXXXXX")
   cp -a -- "$migration_backup" "$rollback_temp"
   chmod 0600 "$rollback_temp"
-  check_integrity "$rollback_temp"
+  check_integrity "$sqlite3_cmd" "$rollback_temp"
   "$mv_cmd" -f -- "$rollback_temp" "$database"
   rollback_temp=
   rm -f -- "$database-wal" "$database-shm"
@@ -516,7 +498,7 @@ rm -f -- "$backup_temp"
   exit 1
 }
 chmod 0600 "$backup_temp"
-check_integrity "$backup_temp"
+check_integrity "$sqlite3_cmd" "$backup_temp"
 migration_backup="$backup_dir/state-before-${revision}-${deployment_timestamp}.db"
 [[ ! -e "$migration_backup" ]] || {
   echo "迁移前备份已存在，拒绝覆盖: $migration_backup" >&2

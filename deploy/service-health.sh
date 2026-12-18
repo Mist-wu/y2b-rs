@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
-# 部署和恢复共用的参数预检及服务稳定性采样。
+# 部署和恢复共用的数据库检查、参数预检及服务稳定性采样。
 health_interval=${Y2B_HEALTH_INTERVAL_SECONDS:-1}
 health_window_seconds=${Y2B_HEALTH_WINDOW_SECONDS:-10}
 health_max_checks=${Y2B_HEALTH_MAX_CHECKS:-30}
+
+check_integrity() {
+  local sqlite=$1 target=$2
+  # 两个调用脚本都启用了 pipefail。sqlite3 必须成功，并且只输出一行 ok。
+  if ! "$sqlite" "$target" 'PRAGMA integrity_check;' | cmp -s - <(printf 'ok\n'); then
+    echo "SQLite 完整性检查失败或未返回唯一一行 ok: $target" >&2
+    return 1
+  fi
+}
 
 prepare_service_health_check() {
   if [[ ! "$health_max_checks" =~ ^[1-9][0-9]*$ ]]; then
