@@ -7,7 +7,8 @@ mod ytdlp;
 pub use gate::GateOutcome;
 pub(crate) use urls::{canonicalize_youtube_video_url, is_youtube_video_id};
 pub(crate) use ytdlp::{
-    YoutubeDownloadError, is_permanently_unavailable_source, note_youtube_failure, ytdlp_command,
+    YoutubeDownloadError, is_permanently_unavailable_source, note_youtube_failure, run_ytdlp,
+    ytdlp_command,
 };
 pub use ytdlp::{contains_live_markers, exceeds_duration_limit, is_live_content_pending};
 

@@ -173,6 +173,13 @@ async fn kill_and_reap(
 }
 
 pub async fn run_monitored(mut command: Command, timeout: Duration) -> Result<ProcessOutput> {
+    run_monitored_ref(&mut command, timeout).await
+}
+
+pub(crate) async fn run_monitored_ref(
+    command: &mut Command,
+    timeout: Duration,
+) -> Result<ProcessOutput> {
     command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

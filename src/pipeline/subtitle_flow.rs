@@ -9,8 +9,7 @@ use super::{Pipeline, StageGuard};
 use crate::config::{BatchMode, Config, matches_source_lang};
 use crate::model::Job;
 use crate::model::VideoMetadata;
-use crate::monitor::ytdlp_command;
-use crate::process::run_monitored;
+use crate::monitor::{run_ytdlp, ytdlp_command};
 use crate::subtitle::{self, Cue};
 use anyhow::{Context, Result, bail};
 use futures::{StreamExt, stream};
@@ -993,7 +992,7 @@ impl Pipeline {
             "--no-playlist",
         ]);
         probe.arg(url);
-        let probed = match run_monitored(probe, Duration::from_secs(120)).await {
+        let probed = match run_ytdlp(probe, Duration::from_secs(120)).await {
             Ok(output) => output,
             Err(error) => return Err(stage.fail_now(error, 0)).context("字幕轨道查询失败"),
         };
@@ -1025,7 +1024,7 @@ impl Pipeline {
             .arg("-o")
             .arg(work.join(format!("{video_id}.%(language)s.%(ext)s")));
         download.arg(url);
-        let result = run_monitored(download, Duration::from_secs(180)).await;
+        let result = run_ytdlp(download, Duration::from_secs(180)).await;
         match result {
             Ok(out) => {
                 let found = {

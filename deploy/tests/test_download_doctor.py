@@ -59,3 +59,30 @@ class DownloadDoctorTests(unittest.TestCase):
                     doctor.newer_release(base, base)
                 self.assertEqual(version.call_count, 1)
             self.assertFalse((base.parent / ".y2b-yt-dlp" / digest / "yt-dlp").exists())
+
+    @patch.object(doctor.time, "sleep")
+    def test_player_retry_requires_fresh_media(self, sleep):
+        for error, success, attempts in [
+            ("Video unavailable. This content isn’t available.", True, 2),
+            ("This content isn't available.", False, 2),
+            ("Private video", False, 1),
+        ]:
+            directories = []
+
+            def run(cmd, stdout, stderr):
+                path = Path(cmd[cmd.index("-o") + 1]).with_suffix(".mp4")
+                directories.append(path.parent)
+                if len(directories) == 1:
+                    path.write_bytes(b"incomplete")
+                    stdout.write(f"ERROR: [youtube] id: {error}\n".encode())
+                    return Mock(returncode=1)
+                if success:
+                    path.write_bytes(b"media")
+                return Mock(returncode=0)
+
+            with tempfile.TemporaryDirectory() as work, patch.object(doctor.subprocess, "run", side_effect=run):
+                probe = doctor.Probe(Path(work), Path(work) / "absent")
+                self.assertEqual(probe.sample("binary", 4, "url"), (success, False))
+            self.assertEqual(len(directories), attempts)
+            self.assertEqual(len(set(directories)), attempts)
+        self.assertEqual(sleep.call_count, 2)

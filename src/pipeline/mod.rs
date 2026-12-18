@@ -7,7 +7,9 @@ use crate::config::Config;
 use crate::db::download_repair::{DownloadStage, RepairKind};
 use crate::db::{Database, PREPARE_CLAIM_KIND};
 use crate::model::{Job, JobStatus, PreparedUpload, TransferMode, VideoMetadata};
-use crate::monitor::{Monitor, exceeds_duration_limit, is_live_content_pending, ytdlp_command};
+use crate::monitor::{
+    Monitor, exceeds_duration_limit, is_live_content_pending, run_ytdlp, ytdlp_command,
+};
 use crate::monitor::{
     YoutubeDownloadError, is_permanently_unavailable_source, note_youtube_failure,
 };
@@ -930,7 +932,7 @@ impl Pipeline {
         cmd.arg("-o")
             .arg(work.join(format!("{video_id}.raw.%(ext)s")));
         cmd.arg(url);
-        let out = match run_monitored(cmd, Duration::from_secs(7200)).await {
+        let out = match run_ytdlp(cmd, Duration::from_secs(7200)).await {
             Ok(out) => out,
             Err(error) => {
                 let error = stage.fail_now(error, 0);

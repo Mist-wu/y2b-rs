@@ -6,7 +6,12 @@ use super::urls::{
     canonicalize_youtube_video_url, normalize_channel_url, validate_youtube_video_id,
 };
 use crate::db::download_repair::{DownloadProfile, DownloadStage};
-use crate::{config::YoutubeConfig, db::Database, model::VideoMetadata, process::run_monitored};
+use crate::{
+    config::YoutubeConfig,
+    db::Database,
+    model::VideoMetadata,
+    process::{ProcessFailure, ProcessOutput, run_monitored, run_monitored_ref},
+};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::time::Duration;
@@ -105,6 +110,64 @@ pub(super) fn ytdlp_command_routed(
         cmd.arg("--cookies").arg(&config.cookies);
     }
     Ok(cmd)
+}
+
+// 同一 URL 偶发返回此播放器错误，下一次提取可能成功。只重试单视频提取阶段，
+// 不把私有/已删除、下载中途失败或进程超时当作这类错误。
+fn temporary_player_error(stderr: &str) -> bool {
+    stderr.lines().any(|line| {
+        line.starts_with("ERROR: [youtube] ")
+            && (line.ends_with(": This content isn’t available.")
+                || line.ends_with(": Video unavailable. This content isn’t available.")
+                || line.ends_with(": This content isn't available.")
+                || line.ends_with(": Video unavailable. This content isn't available."))
+    })
+}
+
+pub(crate) async fn run_ytdlp(cmd: Command, timeout: Duration) -> Result<ProcessOutput> {
+    run_with_player_retries(
+        cmd,
+        timeout,
+        &[Duration::from_secs(3), Duration::from_secs(9)],
+    )
+    .await
+}
+
+async fn run_with_player_retries(
+    mut cmd: Command,
+    timeout: Duration,
+    delays: &[Duration],
+) -> Result<ProcessOutput> {
+    let start = std::time::Instant::now();
+    let mut peak = 0;
+    let mut delays = delays.iter();
+    loop {
+        let remaining = timeout.saturating_sub(start.elapsed());
+        let error = match run_monitored_ref(&mut cmd, remaining).await {
+            Ok(mut output) => {
+                output.duration_ms = start.elapsed().as_millis() as i64;
+                output.peak_rss_kib = peak.max(output.peak_rss_kib);
+                return Ok(output);
+            }
+            Err(error) => error,
+        };
+        let Some(failure) = error.downcast_ref::<ProcessFailure>() else {
+            return Err(error);
+        };
+        let Some(&delay) = delays.next() else {
+            return Err(error);
+        };
+        if failure.code() != Some(1)
+            || !temporary_player_error(&failure.output().stderr)
+            || timeout.saturating_sub(start.elapsed()) <= delay
+        {
+            return Err(error);
+        }
+        peak = peak.max(failure.output().peak_rss_kib);
+        drop(error);
+        tracing::warn!(?delay, "YouTube 播放器暂时不可用，稍后重试提取");
+        tokio::time::sleep(delay).await;
+    }
 }
 
 pub(super) const LIVE_CONTENT_PENDING_PREFIX: &str = "直播内容尚未就绪，暂不处理";
@@ -267,7 +330,7 @@ impl Monitor {
             "--no-playlist",
             &canonical_url,
         ]);
-        run_monitored(cmd, Duration::from_secs(120)).await?;
+        run_ytdlp(cmd, Duration::from_secs(120)).await?;
         Ok(())
     }
 
@@ -281,7 +344,7 @@ impl Monitor {
             "--no-playlist",
             &canonical_url,
         ]);
-        let out = run_monitored(cmd, Duration::from_secs(120)).await?;
+        let out = run_ytdlp(cmd, Duration::from_secs(120)).await?;
         let v: Value = match serde_json::from_str(out.stdout.trim()) {
             Ok(v) => v,
             Err(error) => {
@@ -338,5 +401,89 @@ impl Monitor {
             out.peak_rss_kib,
             out.duration_ms,
         ))
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn retry_only_the_observed_player_error() {
+        for reason in [
+            "This content isn't available.",
+            "Video unavailable. This content isn’t available.",
+        ] {
+            assert!(temporary_player_error(&format!(
+                "ERROR: [youtube] id: {reason}\n"
+            )));
+        }
+        for reason in [
+            "Private video",
+            "Video unavailable",
+            "This video has been removed",
+            "HTTP Error 403: Forbidden",
+        ] {
+            assert!(!temporary_player_error(&format!(
+                "ERROR: [youtube] id: {reason}"
+            )));
+        }
+        assert!(!temporary_player_error(
+            "WARNING: [youtube] id: This content isn't available."
+        ));
+    }
+
+    #[tokio::test]
+    async fn retry_reuses_arguments_and_only_returns_successful_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cmd = Command::new("sh");
+        cmd.current_dir(tmp.path()).args([
+            "-c",
+            r#"
+            echo x >> calls
+            if [ "$(wc -l < calls)" -lt 3 ]; then
+                echo partial
+                echo 'ERROR: [youtube] id: This content isn’t available.' >&2
+                exit 1
+            fi
+            echo "$1"
+        "#,
+            "sh",
+            "video-id",
+        ]);
+        let out = run_with_player_retries(cmd, Duration::from_secs(10), &[Duration::ZERO; 2])
+            .await
+            .unwrap();
+        assert_eq!(out.stdout, "video-id\n");
+        assert!(out.stderr.is_empty());
+    }
+
+    #[tokio::test]
+    async fn retries_stop_at_limit_or_before_timeout_or_permanent_failure() {
+        for (message, delay, expected) in [
+            ("This content isn’t available.", Duration::ZERO, 3),
+            ("This content isn’t available.", Duration::from_secs(20), 1),
+            ("Private video", Duration::ZERO, 1),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut cmd = Command::new("sh");
+            cmd.current_dir(tmp.path()).args([
+                "-c",
+                r#"echo x >> calls; echo "ERROR: [youtube] id: $1" >&2; exit 1"#,
+                "sh",
+                message,
+            ]);
+            let error = run_with_player_retries(cmd, Duration::from_secs(10), &[delay; 2])
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(message));
+            assert_eq!(
+                std::fs::read_to_string(tmp.path().join("calls"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                expected
+            );
+        }
     }
 }

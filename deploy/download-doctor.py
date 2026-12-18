@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 
 
@@ -81,6 +82,16 @@ class Probe:
             self.cookies.chmod(0o600)
 
     def sample(self, binary, family, url, captions=False):
+        # A transient player refusal can affect either sample. Retry once in a
+        # fresh directory, without relaxing the two-sample recovery criterion.
+        ok, parser, transient = self._attempt(binary, family, url, captions)
+        if not ok and transient:
+            time.sleep(3)
+            ok, second_parser, _ = self._attempt(binary, family, url, captions)
+            parser |= second_parser
+        return ok, parser
+
+    def _attempt(self, binary, family, url, captions):
         with tempfile.TemporaryDirectory(dir=self.work) as directory:
             root = Path(directory)
             cmd = [binary, "--ignore-config", "--js-runtimes", "node", "--extractor-args",
@@ -113,7 +124,11 @@ class Probe:
             else:
                 valid = any(p.is_file() and p.suffix not in (".part", ".ytdl")
                             and p.stat().st_size > 0 for p in root.glob("sample.*"))
-            return code == 0 and valid, parser
+            transient = code == 1 and any(
+                line.startswith("error: [youtube] ") and line.replace("’", "'").endswith(
+                    (": this content isn't available.", ": video unavailable. this content isn't available."))
+                for line in detail.splitlines())
+            return code == 0 and valid, parser, transient
 
 
 def diagnose(args, probe, latest=newer_release):
