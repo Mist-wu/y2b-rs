@@ -22,7 +22,7 @@
 - **症状与根因。** yt-dlp 报 `Video unavailable. This content isn't available.`，`visionos`/`web_creator`/`tv`/`mweb`/`web_safari` 各客户端结果相同，IPv4 与 IPv6、带不带 cookies、yt-dlp 2026.11.23 与 2026.12.12 均失败，仅个别视频（如 `dQw4w9WgXcQ`）能通过。同一 cookies 与参数改从其他出口（SSH 隧道经 AWS 东京、Cloudflare WARP）访问全部通过，判断为 YouTube 按服务器 IP 限流。诊断的唯一对照视频 `jNQXAC9IVRw` 也被拒，即使 IP 解封，恢复也会卡住。
 - **修复。** `85ca5af` 改为多个对照视频任一通过即可，诊断失败后按故障时长退避（5 至 30 分钟）。服务器安装 Cloudflare 官方 `cloudflare-warp` 并设为代理模式，只监听 `127.0.0.1:40000`，不接管系统路由。`a0abdd7` 新增 `youtube.proxy` 作为 IPv4/IPv6 之后的备用路由；生产配置写入 `proxy = "socks5h://127.0.0.1:40000"`，在维护锁内连续两次确认空闲后重启。
 - **验证。** 经 WARP 解析、媒体样本和英文 VTT 均通过，1080p 视频流实测约 32 MB/s。提前触发诊断后，14:37:36 UTC 记录“直连被拒、备用代理验证媒体样本成功”，`download.profile` 写入 `proxy: true` 至 20:37:36 UTC；14:39:07 UTC 字幕任务经代理完成并提交 `BV1S7UJzGEH3`。
-- **积压与备份。** 窗口期间发布的视频按上节规则保持 `paused`。部署前数据库快照为 `/var/lib/y2b/backups/deploy/state-before-85ca5af918da-20261221T104041Z.db` 和 `state-before-a0abdd74f9a9-20261221T142639Z.db`，配置备份为 `/etc/y2b/config.toml.bak-proxy-20261221T142723Z`。回滚到不认识 `proxy` 的旧版本前，必须先从配置里删除该行。
+- **积压与备份。** 窗口期间发布的视频按上节规则保持 `paused` 或 `rejected`。按明确要求只放行三条因故障窗口暂停的任务 `6ZvrAKiP4bs`、`AKV4oiCJRBk`、`hvu-vQGW05E`：12-21 15:15 UTC 在维护锁内把各自所在 `download` 窗口的 `keep_videos` 写入该视频，再执行 `jobs retry`，三条随后完成准备进入 `ready_to_upload`；操作前备份为 `/var/lib/y2b/backups/repair/state-before-release-c3-20261221T151549Z.db`。11-02 的 15 条“修复前积压”和 12-09 判定不补发的 5 条维持暂停，本次窗口内被拒的 14 条候选未放行。部署前数据库快照为 `/var/lib/y2b/backups/deploy/state-before-85ca5af918da-20261221T104041Z.db` 和 `state-before-a0abdd74f9a9-20261221T142639Z.db`，配置备份为 `/etc/y2b/config.toml.bak-proxy-20261221T142723Z`。回滚到不认识 `proxy` 的旧版本前，必须先从配置里删除该行。
 
 ## 2026-12-09 · YouTube 拒绝 IPv6 出口
 
