@@ -25,6 +25,11 @@ max_attempts = 5
 yt_dlp = "/usr/local/bin/yt-dlp"
 cookies = "/var/lib/y2b/youtube_cookies.txt"
 probe_url = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+# 备用对照视频：YouTube 可能对服务器 IP 单独拒绝主对照，任一对照通过即视为对照正常。
+probe_fallback_urls = [
+  "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+  "https://www.youtube.com/watch?v=9bZkp7q19f0",
+]
 max_pixels = 2073600
 max_fps = 60.0
 # 超过该时长的视频直接跳过，不入队（主要针对 1–4 小时的直播回放）。0 = 不限制。

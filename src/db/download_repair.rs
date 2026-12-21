@@ -61,6 +61,13 @@ pub struct DownloadProfile {
     pub family_until: Option<DateTime<Utc>>,
 }
 
+/// 诊断未恢复时的重试间隔：故障越久探测越稀，减少对已限流 IP 的请求，
+/// 封顶 30 分钟以免解封后迟迟不恢复。
+pub fn repair_retry_delay(first: DateTime<Utc>, now: DateTime<Utc>) -> chrono::Duration {
+    let elapsed = (now - first).num_minutes().max(0);
+    chrono::Duration::minutes((elapsed / 6).clamp(5, 30))
+}
+
 /// 验证通过的地址族固定多久；到期前由维护循环复查后续期或撤销。
 pub const ROUTE_TTL_HOURS: i64 = 6;
 const ROUTE_RENEW_MARGIN_MINUTES: i64 = 30;
@@ -303,7 +310,7 @@ impl Database {
             tx.execute(
                 "UPDATE settings SET updated_at=? WHERE key=? AND updated_at=?",
                 params![
-                    format_timestamp(now + chrono::Duration::minutes(5)),
+                    format_timestamp(now + repair_retry_delay(lease.request.first, now)),
                     lease.kind.work_key(),
                     lease.deadline
                 ],
@@ -332,5 +339,24 @@ impl Database {
         insert_event(&tx, level, message, &format_timestamp(now))?;
         tx.commit()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repair_retry_backs_off_with_incident_age() {
+        let first = Utc::now();
+        let delay = |minutes| repair_retry_delay(first, first + chrono::Duration::minutes(minutes));
+        assert_eq!(delay(0).num_minutes(), 5);
+        assert_eq!(delay(60).num_minutes(), 10);
+        assert_eq!(delay(120).num_minutes(), 20);
+        assert_eq!(delay(24 * 60).num_minutes(), 30);
+        assert_eq!(
+            repair_retry_delay(first, first - chrono::Duration::hours(1)).num_minutes(),
+            5
+        );
     }
 }

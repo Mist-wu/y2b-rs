@@ -5,7 +5,9 @@ use std::time::Duration;
 use tokio::process::Command;
 use y2b_rs::{
     Config, Database,
-    db::download_repair::{DownloadProfile, ROUTE_TTL_HOURS, RepairKind, RepairLease},
+    db::download_repair::{
+        DownloadProfile, ROUTE_TTL_HOURS, RepairKind, RepairLease, repair_retry_delay,
+    },
     process::run_monitored,
 };
 
@@ -37,6 +39,8 @@ async fn probe(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/download-doctor.py")
     };
     let active = profile.executable(&config.youtube.yt_dlp)?;
+    // 配置校验保证对照地址不含逗号，脚本按逗号拆分为多个对照视频。
+    let controls = config.youtube.control_urls().join(",");
     let mut cmd = Command::new("python3");
     cmd.arg("-I")
         .arg(script)
@@ -45,7 +49,7 @@ async fn probe(
         .arg(active)
         .arg(profile.effective_family().unwrap_or(0).to_string())
         .arg(&config.youtube.cookies)
-        .arg(&config.youtube.probe_url)
+        .arg(controls)
         .arg(&lease.request.sample.video)
         .arg(if lease.request.sample.parser {
             "parser"
@@ -158,8 +162,9 @@ async fn tick_once(config: &Config, db: &Database) -> Result<()> {
         && let Err(error) = handle(config, db, &lease).await
     {
         let detail = format!(
-            "{}自动诊断暂未恢复，5 分钟后再试：{error:#}",
-            lease.kind.label()
+            "{}自动诊断暂未恢复，{} 分钟后再试：{error:#}",
+            lease.kind.label(),
+            repair_retry_delay(lease.request.first, Utc::now()).num_minutes()
         );
         tracing::warn!(target:"y2b_rs::download_doctor","{detail}");
         db.finish_download_repair(&lease, None, &detail, false)?;

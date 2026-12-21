@@ -64,7 +64,11 @@ pub struct MonitorConfig {
 pub struct YoutubeConfig {
     pub yt_dlp: String,
     pub cookies: PathBuf,
+    /// 主对照视频：封面诊断和认证探测都以它为准。
     pub probe_url: String,
+    /// 备用对照视频。YouTube 会对机房 IP 单独拒绝部分视频（包括主对照），
+    /// 任一对照通过即视为对照正常，避免单个视频被挡就让下载恢复永久卡住。
+    pub probe_fallback_urls: Vec<String>,
     pub max_pixels: u64,
     pub max_fps: f64,
     /// 超过该时长的视频直接跳过，不入队。
@@ -199,6 +203,19 @@ impl Default for MonitorConfig {
         }
     }
 }
+impl YoutubeConfig {
+    /// 主对照在前、备用对照在后，去掉重复项。
+    pub fn control_urls(&self) -> Vec<&str> {
+        let mut urls: Vec<&str> = Vec::with_capacity(1 + self.probe_fallback_urls.len());
+        for url in std::iter::once(&self.probe_url).chain(&self.probe_fallback_urls) {
+            if !urls.contains(&url.as_str()) {
+                urls.push(url);
+            }
+        }
+        urls
+    }
+}
+
 impl Default for YoutubeConfig {
     fn default() -> Self {
         let b = base_dir();
@@ -206,6 +223,10 @@ impl Default for YoutubeConfig {
             yt_dlp: "/usr/local/bin/yt-dlp".into(),
             cookies: b.join("youtube_cookies.txt"),
             probe_url: "https://www.youtube.com/watch?v=jNQXAC9IVRw".into(),
+            probe_fallback_urls: vec![
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+                "https://www.youtube.com/watch?v=9bZkp7q19f0".into(),
+            ],
             max_pixels: 2_073_600,
             max_fps: 60.0,
             max_duration_seconds: 7200,
@@ -461,6 +482,14 @@ impl Config {
             "youtube.max_fps 必须是有限且大于 0 的数"
         );
         positive(self.youtube.max_pixels, "youtube.max_pixels")?;
+        for url in self.youtube.control_urls() {
+            anyhow::ensure!(
+                !url.contains(','),
+                "youtube 对照视频地址不能包含逗号: {url}"
+            );
+            crate::monitor::canonicalize_youtube_video_url(url)
+                .with_context(|| format!("youtube 对照视频地址无效: {url}"))?;
+        }
         positive(
             self.bilibili.submit_interval_seconds,
             "bilibili.submit_interval_seconds",
@@ -559,6 +588,23 @@ mod tests {
     fn assert_invalid(config: &Config, field: &str) {
         let error = config.validate().unwrap_err().to_string();
         assert!(error.contains(field), "错误未指出字段 {field}: {error}");
+    }
+
+    #[test]
+    fn control_urls_put_primary_first_and_reject_invalid_fallbacks() {
+        let mut config = Config::default();
+        config
+            .youtube
+            .probe_fallback_urls
+            .insert(0, config.youtube.probe_url.clone());
+        let urls = config.youtube.control_urls();
+        assert_eq!(urls[0], config.youtube.probe_url);
+        assert_eq!(urls.len(), 3, "重复的主对照应去重");
+        config.youtube.probe_fallback_urls = vec!["https://example.com/x".into()];
+        assert_invalid(&config, "对照视频");
+        config.youtube.probe_fallback_urls =
+            vec!["https://www.youtube.com/watch?v=dQw4w9WgXcQ&a=1,2".into()];
+        assert_invalid(&config, "逗号");
     }
 
     #[test]

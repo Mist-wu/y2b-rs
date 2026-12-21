@@ -717,17 +717,31 @@ async fn finish_check(
     Ok(())
 }
 
-/// 固定视频在当前路由失败时改用另一地址族重试；YouTube 会单独拒绝某一地址族，
+/// 任一对照视频在指定路由上通过即可；单个对照被 YouTube 单独拒绝不代表路由不可用。
+async fn controls_pass_route(monitor: &Monitor, config: &Config, family: Option<u8>) -> bool {
+    for url in config.youtube.control_urls() {
+        if monitor.probe_route(url, family).await.is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+/// 对照视频在当前路由全部失败时改用另一地址族重试；YouTube 会单独拒绝某一地址族，
 /// 表现为“Video unavailable”而非网络错误，下载诊断的跨频道阈值此时凑不齐。
 async fn probe_youtube(config: &Config, db: &Database) -> Result<()> {
     let monitor = Monitor::new(config.clone(), db.clone())?;
-    let url = &config.youtube.probe_url;
-    let Err(error) = monitor.fetch_metadata(url).await else {
-        return Ok(());
-    };
+    let mut last_error = None;
+    for url in config.youtube.control_urls() {
+        match monitor.fetch_metadata(url).await {
+            Ok(_) => return Ok(()),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    let error = last_error.context("未配置 YouTube 对照视频")?;
     let current = db.download_profile()?.effective_family();
     for family in [4, 6] {
-        if Some(family) != current && monitor.probe_route(url, Some(family)).await.is_ok() {
+        if Some(family) != current && controls_pass_route(&monitor, config, Some(family)).await {
             let message = format!(
                 "YouTube 探测在当前路由失败、IPv{family} 通过，未来 {ROUTE_TTL_HOURS} 小时 yt-dlp 使用 IPv{family}"
             );
@@ -747,11 +761,10 @@ async fn refresh_download_route(config: &Config, db: &Database) -> Result<()> {
         return Ok(());
     };
     let monitor = Monitor::new(config.clone(), db.clone())?;
-    let url = &config.youtube.probe_url;
-    let message = if monitor.probe_route(url, None).await.is_ok() {
+    let message = if controls_pass_route(&monitor, config, None).await {
         db.set_download_route(None, "系统默认路由已恢复，撤销 yt-dlp 地址族固定")?;
         "系统默认路由已恢复，撤销 yt-dlp 地址族固定".to_owned()
-    } else if monitor.probe_route(url, Some(family)).await.is_ok() {
+    } else if controls_pass_route(&monitor, config, Some(family)).await {
         let message =
             format!("系统默认路由仍被拒绝，yt-dlp 继续使用 IPv{family} {ROUTE_TTL_HOURS} 小时");
         db.set_download_route(Some(family), &message)?;

@@ -13,12 +13,12 @@ spec.loader.exec_module(doctor)
 
 
 class DownloadDoctorTests(unittest.TestCase):
-    def diagnose(self, results, mode="repair", parser=False):
+    def diagnose(self, results, mode="repair", parser=False, controls=("control",)):
         probe = Mock()
         probe.sample.side_effect = lambda binary, family, url, captions=False: results.get(
             (binary, family, url, captions), (False, False))
         latest = Mock(return_value=("new", "a" * 64))
-        result = doctor.diagnose((mode, "base", "old", None, "control", "original", parser), probe, latest)
+        result = doctor.diagnose((mode, "base", "old", None, list(controls), "original", parser), probe, latest)
         return result, probe.sample, latest
 
     def test_route_needs_both_samples_on_one_family(self):
@@ -31,6 +31,15 @@ class DownloadDoctorTests(unittest.TestCase):
             latest.assert_not_called()
             results.pop(("old", family, "original", False))
             self.assertEqual(self.diagnose(results)[0], {"outcome": "wait"})
+
+    def test_any_control_proves_the_route(self):
+        results = {("old", None, url, False): (True, False) for url in ("backup", "original")}
+        result, sample, _ = self.diagnose(results, controls=("blocked", "backup"))
+        self.assertEqual(result, {"outcome": "healthy"})
+        sample.assert_any_call("old", None, "blocked")
+        results.pop(("old", None, "original", False))
+        self.assertEqual(self.diagnose(results, controls=("blocked", "backup"))[0], {"outcome": "wait"})
+        self.assertEqual(self.diagnose(results, controls=("blocked",))[0], {"outcome": "wait"})
 
     def test_upgrade_requires_media_and_english_cues(self):
         results = {("old", None, "original", False): (False, True)}

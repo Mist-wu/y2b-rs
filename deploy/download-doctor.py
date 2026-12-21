@@ -132,8 +132,20 @@ class Probe:
 
 
 def diagnose(args, probe, latest=newer_release):
-    mode, base, active, family, control, affected, parser_hint = args
-    control_ok, control_parser = probe.sample(active, family, control)
+    mode, base, active, family, controls, affected, parser_hint = args
+
+    def control_sample(binary, route):
+        # YouTube can refuse one control video from a datacenter IP while the
+        # route still serves others; any passing control proves the route.
+        parser = False
+        for url in controls:
+            ok, error_parser = probe.sample(binary, route, url)
+            if ok:
+                return True, False
+            parser |= error_parser
+        return False, parser
+
+    control_ok, control_parser = control_sample(active, family)
     video_ok, video_parser = probe.sample(active, family, affected)
     if control_ok and video_ok:
         return {"outcome": "healthy"}
@@ -145,7 +157,7 @@ def diagnose(args, probe, latest=newer_release):
         # Always compare both families, with the same control and a fresh media URL.
         routes = []
         for candidate in (4, 6):
-            works, error_parser = probe.sample(active, candidate, control)
+            works, error_parser = control_sample(active, candidate)
             routes.append((candidate, works))
             parser |= error_parser and not works
         for candidate, works in routes:
@@ -162,19 +174,22 @@ def diagnose(args, probe, latest=newer_release):
         asset = latest(base, active)
         if asset:
             binary, digest = asset
-            if (probe.sample(binary, family, control)[0] and probe.sample(binary, family, affected)[0]
-                    and any(probe.sample(binary, family, url, captions=True)[0] for url in (affected, control))):
+            if (control_sample(binary, family)[0] and probe.sample(binary, family, affected)[0]
+                    and any(probe.sample(binary, family, url, captions=True)[0]
+                            for url in (affected, *controls))):
                 return {"outcome": "upgrade", "digest": digest}
     return {"outcome": "wait"}
 
 
 def main():
-    mode, base, active, family, cookies, control, video, parser = sys.argv[1:]
-    if mode not in ("confirm", "repair") or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video):
+    mode, base, active, family, cookies, controls, video, parser = sys.argv[1:]
+    controls = controls.split(",")
+    if (mode not in ("confirm", "repair") or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video)
+            or not all(controls)):
         raise ValueError("invalid repair input")
     family = {"0": None, "4": 4, "6": 6}[family]
     with tempfile.TemporaryDirectory(prefix="y2b-probe-") as work:
-        result = diagnose((mode, Path(base), Path(active), family, control,
+        result = diagnose((mode, Path(base), Path(active), family, controls,
                            "https://www.youtube.com/watch?v=" + video, parser == "parser"),
                           Probe(Path(work), Path(cookies)))
     print(json.dumps(result))
