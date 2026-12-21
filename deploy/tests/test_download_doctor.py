@@ -13,12 +13,12 @@ spec.loader.exec_module(doctor)
 
 
 class DownloadDoctorTests(unittest.TestCase):
-    def diagnose(self, results, mode="repair", parser=False, controls=("control",)):
+    def diagnose(self, results, mode="repair", parser=False, controls=("control",), proxy=False):
         probe = Mock()
         probe.sample.side_effect = lambda binary, family, url, captions=False: results.get(
             (binary, family, url, captions), (False, False))
         latest = Mock(return_value=("new", "a" * 64))
-        result = doctor.diagnose((mode, "base", "old", None, list(controls), "original", parser), probe, latest)
+        result = doctor.diagnose((mode, "base", "old", None, list(controls), "original", parser, proxy), probe, latest)
         return result, probe.sample, latest
 
     def test_route_needs_both_samples_on_one_family(self):
@@ -40,6 +40,37 @@ class DownloadDoctorTests(unittest.TestCase):
         results.pop(("old", None, "original", False))
         self.assertEqual(self.diagnose(results, controls=("blocked", "backup"))[0], {"outcome": "wait"})
         self.assertEqual(self.diagnose(results, controls=("blocked",))[0], {"outcome": "wait"})
+
+    def test_proxy_is_last_resort_after_both_families(self):
+        results = {("old", "proxy", url, False): (True, False) for url in ("control", "original")}
+        self.assertEqual(self.diagnose(results)[0], {"outcome": "wait"})
+        result, sample, _ = self.diagnose(results, proxy=True)
+        self.assertEqual(result, {"outcome": "proxy"})
+        for route in (4, 6):
+            sample.assert_any_call("old", route, "control")
+        self.assertEqual(self.diagnose(results, mode="confirm", proxy=True)[0], {"outcome": "confirmed"})
+        results[("old", 4, "control", False)] = results[("old", 4, "original", False)] = (True, False)
+        self.assertEqual(self.diagnose(results, proxy=True)[0], {"outcome": "route", "family": 4})
+        results.pop(("old", "proxy", "original", False))
+        results.pop(("old", 4, "original", False))
+        self.assertEqual(self.diagnose(results, proxy=True)[0], {"outcome": "wait"})
+
+    def test_proxy_route_passes_proxy_flag(self):
+        commands = []
+
+        def run(cmd, stdout, stderr):
+            commands.append(cmd)
+            Path(cmd[cmd.index("-o") + 1]).with_suffix(".mp4").write_bytes(b"media")
+            return Mock(returncode=0)
+
+        with tempfile.TemporaryDirectory() as work, patch.object(doctor.subprocess, "run", side_effect=run):
+            probe = doctor.Probe(Path(work), Path(work) / "absent", "socks5h://127.0.0.1:40000")
+            self.assertEqual(probe.sample("binary", "proxy", "url"), (True, False))
+            self.assertEqual(probe.sample("binary", 4, "url"), (True, False))
+        self.assertIn("socks5h://127.0.0.1:40000", commands[0])
+        self.assertNotIn("-4", commands[0])
+        self.assertIn("-4", commands[1])
+        self.assertNotIn("--proxy", commands[1])
 
     def test_upgrade_requires_media_and_english_cues(self):
         results = {("old", None, "original", False): (False, True)}

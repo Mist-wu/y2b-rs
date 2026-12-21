@@ -199,7 +199,7 @@ mod tests {
     };
     use super::*;
     use crate::config::YoutubeConfig;
-    use crate::db::download_repair::DownloadProfile;
+    use crate::db::download_repair::{DownloadProfile, DownloadRoute};
     use crate::model::{CandidateSource, VideoCandidate};
 
     #[test]
@@ -225,20 +225,52 @@ mod tests {
             family: Some(6),
             family_until: Some(Utc::now() + chrono::Duration::hours(1)),
             digest: None,
+            proxy: false,
         };
-        let flags = |family| {
-            ytdlp_command_routed(&YoutubeConfig::default(), &profile, family)
+        let mut config = YoutubeConfig::default();
+        let flags = |config: &YoutubeConfig, route| {
+            ytdlp_command_routed(config, &profile, route)
                 .unwrap()
                 .as_std()
                 .get_args()
                 .map(|arg| arg.to_string_lossy().into_owned())
-                .filter(|arg| arg == "-4" || arg == "-6")
+                .filter(|arg| {
+                    matches!(arg.as_str(), "-4" | "-6" | "--proxy") || arg.contains("://127")
+                })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(flags(Some(4)), ["-4"]);
-        assert_eq!(flags(Some(6)), ["-6"]);
-        assert!(flags(None).is_empty());
-        assert!(ytdlp_command_routed(&YoutubeConfig::default(), &profile, Some(5)).is_err());
+        assert_eq!(flags(&config, DownloadRoute::Family(4)), ["-4"]);
+        assert_eq!(flags(&config, DownloadRoute::Family(6)), ["-6"]);
+        assert!(flags(&config, DownloadRoute::Default).is_empty());
+        assert!(ytdlp_command_routed(&config, &profile, DownloadRoute::Family(5)).is_err());
+        assert!(ytdlp_command_routed(&config, &profile, DownloadRoute::Proxy).is_err());
+        config.proxy = Some("socks5h://127.0.0.1:40000".into());
+        assert_eq!(
+            flags(&config, DownloadRoute::Proxy),
+            ["--proxy", "socks5h://127.0.0.1:40000"]
+        );
+    }
+
+    #[test]
+    fn saved_proxy_route_falls_back_to_direct_without_proxy_config() {
+        let t = tempfile::tempdir().unwrap();
+        let db = Database::open(&t.path().join("test.db")).unwrap();
+        db.set_download_route(DownloadRoute::Proxy, "proxy")
+            .unwrap();
+        let args = |config: &YoutubeConfig| {
+            ytdlp_command(config, &db)
+                .unwrap()
+                .as_std()
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(!args(&YoutubeConfig::default()).contains(&"--proxy".to_owned()));
+        let config = YoutubeConfig {
+            proxy: Some("socks5h://127.0.0.1:40000".into()),
+            ..YoutubeConfig::default()
+        };
+        assert!(args(&config).contains(&"--proxy".to_owned()));
     }
 
     async fn mock_response(

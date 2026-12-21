@@ -1272,6 +1272,7 @@ fn download_outage_requires_two_channels_and_confirmation_and_survives_restart()
         family: Some(6),
         family_until: Some(now + chrono::Duration::hours(6)),
         digest: None,
+        proxy: false,
     };
     db.finish_download_repair(&next, Some(&profile), "verified", true)
         .unwrap();
@@ -1291,7 +1292,7 @@ fn download_outage_requires_two_channels_and_confirmation_and_survives_restart()
 
 #[test]
 fn download_route_updates_keep_the_downloader_digest_and_renew_before_expiry() {
-    use super::download_repair::{DownloadProfile, PROFILE, ROUTE_TTL_HOURS};
+    use super::download_repair::{DownloadProfile, DownloadRoute, PROFILE, ROUTE_TTL_HOURS};
     let temp = tempfile::tempdir().unwrap();
     let db = Database::open(&temp.path().join("route.db")).unwrap();
     let now = Utc::now();
@@ -1300,6 +1301,7 @@ fn download_route_updates_keep_the_downloader_digest_and_renew_before_expiry() {
         family: Some(4),
         family_until: Some(now - chrono::Duration::hours(1)),
         digest: Some(digest.clone()),
+        proxy: false,
     };
     assert_eq!(expired.effective_family(), None);
     assert!(expired.route_due(now));
@@ -1307,7 +1309,8 @@ fn download_route_updates_keep_the_downloader_digest_and_renew_before_expiry() {
     db.set_setting(PROFILE, &serde_json::to_string(&expired).unwrap())
         .unwrap();
 
-    db.set_download_route(Some(4), "renewed").unwrap();
+    db.set_download_route(DownloadRoute::Family(4), "renewed")
+        .unwrap();
     let renewed = db.download_profile().unwrap();
     assert_eq!(renewed.effective_family(), Some(4));
     assert_eq!(renewed.digest.as_deref(), Some(digest.as_str()));
@@ -1318,11 +1321,28 @@ fn download_route_updates_keep_the_downloader_digest_and_renew_before_expiry() {
         )
     );
 
-    db.set_download_route(None, "cleared").unwrap();
+    db.set_download_route(DownloadRoute::Proxy, "proxy")
+        .unwrap();
+    let proxied = db.download_profile().unwrap();
+    assert_eq!(proxied.effective_route(), DownloadRoute::Proxy);
+    assert_eq!((proxied.family, proxied.proxy), (None, true));
+    assert_eq!(proxied.digest.as_deref(), Some(digest.as_str()));
+    assert!(!proxied.route_due(now));
+    // 旧版本二进制没有 proxy 字段，读取时直接忽略，回滚后回落到系统默认路由。
+    let raw = db.get_setting(PROFILE).unwrap().unwrap();
+    assert!(raw.contains("\"proxy\":true"));
+
+    db.set_download_route(DownloadRoute::Default, "cleared")
+        .unwrap();
     let cleared = db.download_profile().unwrap();
     assert_eq!((cleared.family, cleared.family_until), (None, None));
+    assert!(!cleared.proxy);
+    assert!(!db.get_setting(PROFILE).unwrap().unwrap().contains("proxy"));
     assert_eq!(cleared.digest.as_deref(), Some(digest.as_str()));
-    assert!(db.set_download_route(Some(5), "invalid").is_err());
+    assert!(
+        db.set_download_route(DownloadRoute::Family(5), "invalid")
+            .is_err()
+    );
 }
 
 #[test]

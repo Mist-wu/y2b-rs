@@ -59,6 +59,36 @@ pub struct DownloadProfile {
     pub family: Option<u8>,
     pub digest: Option<String>,
     pub family_until: Option<DateTime<Utc>>,
+    /// 经 `youtube.proxy` 出网；与 `family` 互斥，共用 `family_until` 期限。
+    /// 为 false 时不写入，旧版本读取时会忽略该字段，保证成对回滚安全。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proxy: bool,
+}
+
+/// yt-dlp 的出网路由。代理是直连各地址族都被 YouTube 拒绝时的备用出口。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadRoute {
+    Default,
+    Family(u8),
+    Proxy,
+}
+
+impl DownloadRoute {
+    pub fn label(self) -> String {
+        match self {
+            Self::Default => "系统默认路由".into(),
+            Self::Family(family) => format!("IPv{family}"),
+            Self::Proxy => "备用代理".into(),
+        }
+    }
+
+    pub fn validate(self) -> Result<()> {
+        anyhow::ensure!(
+            matches!(self, Self::Default | Self::Proxy | Self::Family(4 | 6)),
+            "无效的下载地址族"
+        );
+        Ok(())
+    }
 }
 
 /// 诊断未恢复时的重试间隔：故障越久探测越稀，减少对已限流 IP 的请求，
@@ -74,13 +104,43 @@ const ROUTE_RENEW_MARGIN_MINUTES: i64 = 30;
 
 impl DownloadProfile {
     pub fn effective_family(&self) -> Option<u8> {
-        self.family
-            .filter(|_| self.family_until.is_some_and(|end| end > Utc::now()))
+        match self.effective_route() {
+            DownloadRoute::Family(family) => Some(family),
+            _ => None,
+        }
     }
 
-    /// 固定的地址族即将到期或已经到期，需要在回落到系统默认路由前复查。
+    /// 未到期的固定路由；到期后回落到系统默认路由。
+    pub fn effective_route(&self) -> DownloadRoute {
+        if self.family_until.is_some_and(|end| end > Utc::now()) {
+            self.pinned_route().unwrap_or(DownloadRoute::Default)
+        } else {
+            DownloadRoute::Default
+        }
+    }
+
+    /// 已保存的固定路由，不论是否到期。
+    pub fn pinned_route(&self) -> Option<DownloadRoute> {
+        if self.proxy {
+            Some(DownloadRoute::Proxy)
+        } else {
+            self.family.map(DownloadRoute::Family)
+        }
+    }
+
+    pub fn set_route(&mut self, route: DownloadRoute, now: DateTime<Utc>) {
+        self.family = match route {
+            DownloadRoute::Family(family) => Some(family),
+            _ => None,
+        };
+        self.proxy = route == DownloadRoute::Proxy;
+        self.family_until = (route != DownloadRoute::Default)
+            .then(|| now + chrono::Duration::hours(ROUTE_TTL_HOURS));
+    }
+
+    /// 固定的路由即将到期或已经到期，需要在回落到系统默认路由前复查。
     pub fn route_due(&self, now: DateTime<Utc>) -> bool {
-        self.family.is_some()
+        self.pinned_route().is_some()
             && self.family_until.is_none_or(|end| {
                 end - now <= chrono::Duration::minutes(ROUTE_RENEW_MARGIN_MINUTES)
             })
@@ -142,9 +202,9 @@ impl Database {
             .unwrap_or_default())
     }
 
-    /// 只改写地址族及其期限并记录事件；同一事务内读改写，保留下载诊断写入的摘要。
-    pub fn set_download_route(&self, family: Option<u8>, message: &str) -> Result<()> {
-        anyhow::ensure!(matches!(family, None | Some(4 | 6)), "无效的下载地址族");
+    /// 只改写路由及其期限并记录事件；同一事务内读改写，保留下载诊断写入的摘要。
+    pub fn set_download_route(&self, route: DownloadRoute, message: &str) -> Result<()> {
+        route.validate()?;
         let mut c = self.conn();
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let now = Utc::now();
@@ -152,8 +212,7 @@ impl Database {
             .map(|v| serde_json::from_str(&v))
             .transpose()?
             .unwrap_or_default();
-        profile.family = family;
-        profile.family_until = family.map(|_| now + chrono::Duration::hours(ROUTE_TTL_HOURS));
+        profile.set_route(route, now);
         let now = format_timestamp(now);
         upsert_setting(&tx, PROFILE, &serde_json::to_string(&profile)?, &now)?;
         insert_event(&tx, "warn", message, &now)?;

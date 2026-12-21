@@ -69,6 +69,9 @@ pub struct YoutubeConfig {
     /// 备用对照视频。YouTube 会对机房 IP 单独拒绝部分视频（包括主对照），
     /// 任一对照通过即视为对照正常，避免单个视频被挡就让下载恢复永久卡住。
     pub probe_fallback_urls: Vec<String>,
+    /// 备用出口，例如本机 WARP 的 `socks5h://127.0.0.1:40000`。平时直连；
+    /// 直连各地址族都被 YouTube 拒绝、而代理通过样本验证时才临时改走代理。
+    pub proxy: Option<String>,
     pub max_pixels: u64,
     pub max_fps: f64,
     /// 超过该时长的视频直接跳过，不入队。
@@ -227,6 +230,7 @@ impl Default for YoutubeConfig {
                 "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(),
                 "https://www.youtube.com/watch?v=9bZkp7q19f0".into(),
             ],
+            proxy: None,
             max_pixels: 2_073_600,
             max_fps: 60.0,
             max_duration_seconds: 7200,
@@ -482,6 +486,14 @@ impl Config {
             "youtube.max_fps 必须是有限且大于 0 的数"
         );
         positive(self.youtube.max_pixels, "youtube.max_pixels")?;
+        if let Some(proxy) = &self.youtube.proxy {
+            let url = reqwest::Url::parse(proxy).context("youtube.proxy 无效")?;
+            anyhow::ensure!(
+                matches!(url.scheme(), "socks5" | "socks5h" | "http" | "https")
+                    && url.host_str().is_some(),
+                "youtube.proxy 必须是 socks5/socks5h/http/https 地址"
+            );
+        }
         for url in self.youtube.control_urls() {
             anyhow::ensure!(
                 !url.contains(','),
@@ -605,6 +617,17 @@ mod tests {
         config.youtube.probe_fallback_urls =
             vec!["https://www.youtube.com/watch?v=dQw4w9WgXcQ&a=1,2".into()];
         assert_invalid(&config, "逗号");
+    }
+
+    #[test]
+    fn youtube_proxy_must_be_a_supported_proxy_url() {
+        let mut config = Config::default();
+        config.youtube.proxy = Some("socks5h://127.0.0.1:40000".into());
+        config.validate().unwrap();
+        config.youtube.proxy = Some("ftp://127.0.0.1:40000".into());
+        assert_invalid(&config, "youtube.proxy");
+        config.youtube.proxy = Some("not a url".into());
+        assert_invalid(&config, "youtube.proxy");
     }
 
     #[test]

@@ -17,7 +17,10 @@ use y2b_rs::{
     Database, check,
     config::{AI_MODEL, AI_PROVIDER, AI_THINKING, AI_TRANSLATION_MODEL, Config},
     cookies,
-    db::{CURRENT_SCHEMA_VERSION, download_repair::ROUTE_TTL_HOURS},
+    db::{
+        CURRENT_SCHEMA_VERSION,
+        download_repair::{DownloadRoute, ROUTE_TTL_HOURS},
+    },
     model::{ChannelPriority, JobStatus, TransferMode},
     monitor::Monitor,
     pipeline::Pipeline,
@@ -717,18 +720,42 @@ async fn finish_check(
     Ok(())
 }
 
-/// 任一对照视频在指定路由上通过即可；单个对照被 YouTube 单独拒绝不代表路由不可用。
-async fn controls_pass_route(monitor: &Monitor, config: &Config, family: Option<u8>) -> bool {
+/// 对照视频在指定路由上的探测。`require_all=false` 时任一通过即可：单个对照被
+/// YouTube 单独拒绝不代表路由不可用。撤销固定路由用 `require_all=true`：被限流的
+/// IP 仍可能放行个别视频，只有全部对照通过才算直连真正恢复。
+async fn controls_pass_route(
+    monitor: &Monitor,
+    config: &Config,
+    route: DownloadRoute,
+    require_all: bool,
+) -> bool {
     for url in config.youtube.control_urls() {
-        if monitor.probe_route(url, family).await.is_ok() {
-            return true;
+        let ok = monitor.probe_route(url, route).await.is_ok();
+        if ok != require_all {
+            return ok;
         }
     }
-    false
+    require_all
 }
 
-/// 对照视频在当前路由全部失败时改用另一地址族重试；YouTube 会单独拒绝某一地址族，
-/// 表现为“Video unavailable”而非网络错误，下载诊断的跨频道阈值此时凑不齐。
+/// 直连各地址族在前、备用代理最后；跳过当前已在使用的路由。
+fn fallback_routes(config: &Config, current: DownloadRoute) -> Vec<DownloadRoute> {
+    [DownloadRoute::Family(4), DownloadRoute::Family(6)]
+        .into_iter()
+        .chain(
+            config
+                .youtube
+                .proxy
+                .is_some()
+                .then_some(DownloadRoute::Proxy),
+        )
+        .filter(|route| *route != current)
+        .collect()
+}
+
+/// 对照视频在当前路由全部失败时改用其他路由重试；YouTube 会单独拒绝某一地址族
+/// 或整个服务器 IP，表现为“Video unavailable”而非网络错误，下载诊断的跨频道阈值
+/// 此时凑不齐。
 async fn probe_youtube(config: &Config, db: &Database) -> Result<()> {
     let monitor = Monitor::new(config.clone(), db.clone())?;
     let mut last_error = None;
@@ -739,13 +766,14 @@ async fn probe_youtube(config: &Config, db: &Database) -> Result<()> {
         }
     }
     let error = last_error.context("未配置 YouTube 对照视频")?;
-    let current = db.download_profile()?.effective_family();
-    for family in [4, 6] {
-        if Some(family) != current && controls_pass_route(&monitor, config, Some(family)).await {
+    let current = db.download_profile()?.effective_route();
+    for route in fallback_routes(config, current) {
+        if controls_pass_route(&monitor, config, route, false).await {
+            let label = route.label();
             let message = format!(
-                "YouTube 探测在当前路由失败、IPv{family} 通过，未来 {ROUTE_TTL_HOURS} 小时 yt-dlp 使用 IPv{family}"
+                "YouTube 探测在当前路由失败、{label} 通过，未来 {ROUTE_TTL_HOURS} 小时 yt-dlp 使用 {label}"
             );
-            db.set_download_route(Some(family), &message)?;
+            db.set_download_route(route, &message)?;
             tracing::warn!(error = %format!("{error:#}"), "{message}");
             return Ok(());
         }
@@ -753,24 +781,43 @@ async fn probe_youtube(config: &Config, db: &Database) -> Result<()> {
     Err(error)
 }
 
-/// 地址族固定到期前复查：系统默认路由恢复就撤销固定，否则验证后续期，
+/// 固定路由到期前复查：系统默认路由恢复就撤销固定，否则验证后续期，
 /// 避免到期后静默回落到仍被拒绝的路由。
 async fn refresh_download_route(config: &Config, db: &Database) -> Result<()> {
     let profile = db.download_profile()?;
-    let Some(family) = profile.family.filter(|_| profile.route_due(Utc::now())) else {
+    let Some(pinned) = profile
+        .pinned_route()
+        .filter(|_| profile.route_due(Utc::now()))
+    else {
         return Ok(());
     };
     let monitor = Monitor::new(config.clone(), db.clone())?;
-    let message = if controls_pass_route(&monitor, config, None).await {
-        db.set_download_route(None, "系统默认路由已恢复，撤销 yt-dlp 地址族固定")?;
-        "系统默认路由已恢复，撤销 yt-dlp 地址族固定".to_owned()
-    } else if controls_pass_route(&monitor, config, Some(family)).await {
+    let label = pinned.label();
+    let message = if controls_pass_route(&monitor, config, DownloadRoute::Default, true).await {
+        let message = format!("系统默认路由已恢复，撤销 yt-dlp 的 {label} 固定");
+        db.set_download_route(DownloadRoute::Default, &message)?;
+        message
+    } else if (pinned != DownloadRoute::Proxy || config.youtube.proxy.is_some())
+        && controls_pass_route(&monitor, config, pinned, false).await
+    {
         let message =
-            format!("系统默认路由仍被拒绝，yt-dlp 继续使用 IPv{family} {ROUTE_TTL_HOURS} 小时");
-        db.set_download_route(Some(family), &message)?;
+            format!("系统默认路由仍被拒绝，yt-dlp 继续使用 {label} {ROUTE_TTL_HOURS} 小时");
+        db.set_download_route(pinned, &message)?;
         message
     } else {
-        anyhow::bail!("系统默认路由和 IPv{family} 均未通过 YouTube 探测")
+        let mut switched = None;
+        for route in fallback_routes(config, pinned) {
+            if controls_pass_route(&monitor, config, route, false).await {
+                let next = route.label();
+                let message = format!(
+                    "系统默认路由和 {label} 均被拒绝，未来 {ROUTE_TTL_HOURS} 小时 yt-dlp 改用 {next}"
+                );
+                db.set_download_route(route, &message)?;
+                switched = Some(message);
+                break;
+            }
+        }
+        switched.with_context(|| format!("系统默认路由和 {label} 均未通过 YouTube 探测"))?
     };
     tracing::info!("{message}");
     Ok(())

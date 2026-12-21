@@ -177,9 +177,7 @@ pub async fn run(config: &Config, db: &Database) -> Vec<CheckItem> {
         if let Some(digest) = &profile.digest {
             anyhow::ensure!(&hash_file(&path)? == digest, "已启用的下载器摘要不匹配");
         }
-        let route = profile
-            .effective_family()
-            .map_or_else(|| "系统默认".to_owned(), |family| format!("IPv{family}"));
+        let route = profile.effective_route().label();
         Ok(format!("{}，{}", path.display(), route))
     });
     out.push(CheckItem::required(

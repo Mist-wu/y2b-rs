@@ -74,8 +74,9 @@ def newer_release(base, current):
 
 
 class Probe:
-    def __init__(self, work, cookies):
+    def __init__(self, work, cookies, proxy=None):
         self.work = work
+        self.proxy = proxy
         self.cookies = work / "cookies.txt"
         if cookies.is_file():
             shutil.copyfile(cookies, self.cookies)
@@ -100,7 +101,9 @@ class Probe:
                    "--extractor-retries", "0", "-o", str(root / "sample.%(ext)s")]
             if self.cookies.exists():
                 cmd.extend(["--cookies", self.cookies])
-            if family:
+            if family == "proxy":
+                cmd.extend(["--proxy", self.proxy])
+            elif family:
                 cmd.append(f"-{family}")
             if captions:
                 cmd.extend(["--skip-download", "--write-subs", "--write-auto-subs",
@@ -132,7 +135,7 @@ class Probe:
 
 
 def diagnose(args, probe, latest=newer_release):
-    mode, base, active, family, controls, affected, parser_hint = args
+    mode, base, active, family, controls, affected, parser_hint, proxy = args
 
     def control_sample(binary, route):
         # YouTube can refuse one control video from a datacenter IP while the
@@ -155,8 +158,9 @@ def diagnose(args, probe, latest=newer_release):
 
     if not parser:
         # Always compare both families, with the same control and a fresh media URL.
+        # The configured proxy is the last resort when YouTube refuses the server IP.
         routes = []
-        for candidate in (4, 6):
+        for candidate in (4, 6, "proxy") if proxy else (4, 6):
             works, error_parser = control_sample(active, candidate)
             routes.append((candidate, works))
             parser |= error_parser and not works
@@ -164,6 +168,8 @@ def diagnose(args, probe, latest=newer_release):
             if works and probe.sample(active, candidate, affected)[0]:
                 if mode == "confirm":
                     return {"outcome": "confirmed"}
+                if candidate == "proxy":
+                    return {"outcome": "proxy"}
                 return {"outcome": "route", "family": candidate}
         # A single unavailable video cannot establish a network-wide outage.
         if mode == "confirm" and (control_ok or video_ok) and not parser:
@@ -182,16 +188,18 @@ def diagnose(args, probe, latest=newer_release):
 
 
 def main():
-    mode, base, active, family, cookies, controls, video, parser = sys.argv[1:]
+    mode, base, active, family, cookies, controls, proxy, video, parser = sys.argv[1:]
     controls = controls.split(",")
     if (mode not in ("confirm", "repair") or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video)
             or not all(controls)):
         raise ValueError("invalid repair input")
-    family = {"0": None, "4": 4, "6": 6}[family]
+    family = {"0": None, "4": 4, "6": 6, "proxy": "proxy"}[family]
+    if family == "proxy" and not proxy:
+        raise ValueError("proxy route without proxy")
     with tempfile.TemporaryDirectory(prefix="y2b-probe-") as work:
         result = diagnose((mode, Path(base), Path(active), family, controls,
-                           "https://www.youtube.com/watch?v=" + video, parser == "parser"),
-                          Probe(Path(work), Path(cookies)))
+                           "https://www.youtube.com/watch?v=" + video, parser == "parser", bool(proxy)),
+                          Probe(Path(work), Path(cookies), proxy or None))
     print(json.dumps(result))
 
 

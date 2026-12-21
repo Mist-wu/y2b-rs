@@ -30,6 +30,9 @@ probe_fallback_urls = [
   "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
   "https://www.youtube.com/watch?v=9bZkp7q19f0",
 ]
+# 备用出口：直连各地址族都被 YouTube 拒绝、而代理通过样本验证时，yt-dlp 临时改走代理。
+# 生产使用本机 Cloudflare WARP 的代理模式（warp-cli mode proxy，不接管系统路由）。
+# proxy = "socks5h://127.0.0.1:40000"
 max_pixels = 2073600
 max_fps = 60.0
 # 超过该时长的视频直接跳过，不入队（主要针对 1–4 小时的直播回放）。0 = 不限制。

@@ -5,7 +5,7 @@ use super::ResolvedChannel;
 use super::urls::{
     canonicalize_youtube_video_url, normalize_channel_url, validate_youtube_video_id,
 };
-use crate::db::download_repair::{DownloadProfile, DownloadStage};
+use crate::db::download_repair::{DownloadProfile, DownloadRoute, DownloadStage};
 use crate::{
     config::YoutubeConfig,
     db::Database,
@@ -82,19 +82,31 @@ pub(super) const YOUTUBE_EXTRACTOR_ARGS: &str = "youtube:player_client=web_creat
 /// 构造带公共参数（YouTube 客户端、js 运行时、cookies）的 yt-dlp 命令，供各子命令复用。
 pub(crate) fn ytdlp_command(config: &YoutubeConfig, db: &Database) -> Result<Command> {
     let profile = db.download_profile()?;
-    ytdlp_command_routed(config, &profile, profile.effective_family())
+    let route = match profile.effective_route() {
+        // 配置里移除了代理时回落到直连，而不是让所有下载报错到固定期满。
+        DownloadRoute::Proxy if config.proxy.is_none() => DownloadRoute::Default,
+        route => route,
+    };
+    ytdlp_command_routed(config, &profile, route)
 }
 
-/// 显式指定地址族（`None` 为系统默认路由）；供路由复查绕开已保存的固定值。
+/// 显式指定路由；供路由复查绕开已保存的固定值。
 pub(super) fn ytdlp_command_routed(
     config: &YoutubeConfig,
     profile: &DownloadProfile,
-    family: Option<u8>,
+    route: DownloadRoute,
 ) -> Result<Command> {
-    anyhow::ensure!(matches!(family, None | Some(4 | 6)), "无效的下载地址族");
+    route.validate()?;
     let mut cmd = Command::new(profile.executable(&config.yt_dlp)?);
-    if let Some(family) = family {
-        cmd.arg(if family == 4 { "-4" } else { "-6" });
+    match route {
+        DownloadRoute::Default => {}
+        DownloadRoute::Family(family) => {
+            cmd.arg(if family == 4 { "-4" } else { "-6" });
+        }
+        DownloadRoute::Proxy => {
+            let proxy = config.proxy.as_deref().context("未配置 youtube.proxy")?;
+            cmd.arg("--proxy").arg(proxy);
+        }
     }
     // 2026-08 起默认的 web_safari 客户端会在服务器账号上稳定返回
     // `The page needs to be reloaded`。字幕路径曾单独指定 web_creator，导致
@@ -319,10 +331,10 @@ impl Monitor {
     }
 
     /// 用指定地址族请求固定视频的元数据，只判断 YouTube 是否放行该路由。
-    pub async fn probe_route(&self, url: &str, family: Option<u8>) -> Result<()> {
+    pub async fn probe_route(&self, url: &str, route: DownloadRoute) -> Result<()> {
         let (_, canonical_url) = canonicalize_youtube_video_url(url)?;
         let profile = self.db.download_profile()?;
-        let mut cmd = ytdlp_command_routed(&self.config.youtube, &profile, family)?;
+        let mut cmd = ytdlp_command_routed(&self.config.youtube, &profile, route)?;
         cmd.args([
             "--print",
             "%(id)s",

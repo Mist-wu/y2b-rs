@@ -6,7 +6,8 @@ use tokio::process::Command;
 use y2b_rs::{
     Config, Database,
     db::download_repair::{
-        DownloadProfile, ROUTE_TTL_HOURS, RepairKind, RepairLease, repair_retry_delay,
+        DownloadProfile, DownloadRoute, ROUTE_TTL_HOURS, RepairKind, RepairLease,
+        repair_retry_delay,
     },
     process::run_monitored,
 };
@@ -17,6 +18,7 @@ enum Outcome {
     Healthy,
     Confirmed,
     Route { family: u8 },
+    Proxy,
     Upgrade { digest: String },
     Wait,
 }
@@ -47,9 +49,11 @@ async fn probe(
         .arg(mode)
         .arg(&config.youtube.yt_dlp)
         .arg(active)
-        .arg(profile.effective_family().unwrap_or(0).to_string())
+        .arg(route_arg(config, profile))
         .arg(&config.youtube.cookies)
         .arg(controls)
+        // 空字符串表示未配置备用代理，脚本不会尝试代理路由。
+        .arg(config.youtube.proxy.as_deref().unwrap_or(""))
         .arg(&lease.request.sample.video)
         .arg(if lease.request.sample.parser {
             "parser"
@@ -59,6 +63,15 @@ async fn probe(
     let timeout = if mode == "confirm" { 300 } else { 720 };
     let out = run_monitored(cmd, Duration::from_secs(timeout)).await?;
     Ok(serde_json::from_str(out.stdout.trim())?)
+}
+
+/// 当前生效路由在诊断脚本里的写法：`0` 为系统默认，`4`/`6` 为地址族，`proxy` 为备用代理。
+fn route_arg(config: &Config, profile: &DownloadProfile) -> String {
+    match profile.effective_route() {
+        DownloadRoute::Family(family) => family.to_string(),
+        DownloadRoute::Proxy if config.youtube.proxy.is_some() => "proxy".into(),
+        DownloadRoute::Proxy | DownloadRoute::Default => "0".into(),
+    }
 }
 
 async fn handle(config: &Config, db: &Database, lease: &RepairLease) -> Result<()> {
@@ -79,9 +92,15 @@ async fn handle(config: &Config, db: &Database, lease: &RepairLease) -> Result<(
         Outcome::Healthy => "下载样本已恢复，重新开放调度".to_owned(),
         Outcome::Route { family } => {
             ensure!(matches!(family, 4 | 6), "地址族无效");
-            profile.family = Some(family);
-            profile.family_until = Some(Utc::now() + chrono::Duration::hours(ROUTE_TTL_HOURS));
+            profile.set_route(DownloadRoute::Family(family), Utc::now());
             format!("验证媒体样本成功，未来 {ROUTE_TTL_HOURS} 小时 yt-dlp 使用 IPv{family}")
+        }
+        Outcome::Proxy => {
+            ensure!(config.youtube.proxy.is_some(), "未配置 youtube.proxy");
+            profile.set_route(DownloadRoute::Proxy, Utc::now());
+            format!(
+                "直连被拒、备用代理验证媒体样本成功，未来 {ROUTE_TTL_HOURS} 小时 yt-dlp 使用备用代理"
+            )
         }
         Outcome::Upgrade { digest } => {
             profile.digest = Some(digest);
