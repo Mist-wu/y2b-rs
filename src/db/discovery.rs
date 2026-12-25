@@ -51,6 +51,37 @@ impl Database {
         );
         Ok(())
     }
+    pub fn set_channel_title_prefix(&self, id: i64, prefix: Option<&str>) -> Result<()> {
+        let prefix = prefix
+            .map(crate::pipeline::normalize_title_prefix)
+            .transpose()?;
+        anyhow::ensure!(
+            self.conn().execute(
+                "UPDATE channels SET title_prefix=? WHERE id=?",
+                params![prefix, id]
+            )? == 1,
+            "频道 {id} 不存在"
+        );
+        Ok(())
+    }
+    /// 任务所属频道的标题前缀和频道名。手动添加的任务没有 channel_id，
+    /// 改用视频元数据里的 YouTube 频道 ID 匹配。
+    pub fn channel_title_prefix(
+        &self,
+        job_id: &str,
+        youtube_channel_id: Option<&str>,
+    ) -> Result<Option<(String, String)>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT c.title_prefix,c.name FROM jobs j JOIN channels c \
+                 ON c.id=j.channel_id OR (j.channel_id IS NULL AND c.youtube_channel_id=?) \
+                 WHERE j.id=? AND c.title_prefix IS NOT NULL",
+                params![youtube_channel_id, job_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
     pub fn list_channels(&self) -> Result<Vec<Channel>> {
         let sql = format!("SELECT {CHANNEL_COLUMNS} FROM channels ORDER BY id");
         query_rows(&self.conn(), &sql, [], channel_from_row)

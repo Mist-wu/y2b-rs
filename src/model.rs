@@ -93,6 +93,8 @@ serde_enum_display_fromstr!(JobStatus);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Channel {
     pub source_lang: Option<String>,
+    /// 投稿标题前缀，如 `[SANS]`；None 表示不加。
+    pub title_prefix: Option<String>,
     pub id: i64,
     pub youtube_channel_id: String,
     pub name: String,

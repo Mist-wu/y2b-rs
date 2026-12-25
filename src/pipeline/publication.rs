@@ -18,6 +18,9 @@ const MAX_TITLE_WIDTH: usize = 70;
 
 const MAX_DYNAMIC_WIDTH: usize = 120;
 
+/// 频道标题前缀的宽度上限，保证留给 AI 标题的空间不少于 25 个汉字。
+const MAX_TITLE_PREFIX_WIDTH: usize = 20;
+
 /// 投稿元数据校验失败（如标题宽度超限）时，把原因作为反馈让 AI 重写的最大次数。
 const PUBLICATION_FEEDBACK_RETRIES: usize = 2;
 
@@ -26,13 +29,15 @@ fn build_publication_payload(
     meta: &VideoMetadata,
     cues: Option<&[Cue]>,
     budget: usize,
+    title_max_width: usize,
 ) -> Result<Value> {
     if mode == TransferMode::Translated && cues.is_none_or(<[Cue]>::is_empty) {
         bail!("翻译字幕模式缺少双语字幕，不能生成投稿元数据")
     }
     let all_cues = cues.unwrap_or_default();
     let full_indices = (0..all_cues.len()).collect::<Vec<_>>();
-    let full = publication_payload_value(mode, meta, all_cues, &full_indices, false);
+    let full =
+        publication_payload_value(mode, meta, all_cues, &full_indices, false, title_max_width);
     let (estimated, bytes) = publication_size(&full);
     if estimated <= budget && bytes <= AI_MAX_PAYLOAD_BYTES {
         return Ok(full);
@@ -44,7 +49,8 @@ fn build_publication_payload(
     let mut count = all_cues.len().saturating_sub(1).max(2);
     loop {
         let indices = uniform_sample_indices(all_cues.len(), count);
-        let sampled = publication_payload_value(mode, meta, all_cues, &indices, true);
+        let sampled =
+            publication_payload_value(mode, meta, all_cues, &indices, true, title_max_width);
         let (estimated, bytes) = publication_size(&sampled);
         if estimated <= budget && bytes <= AI_MAX_PAYLOAD_BYTES {
             return Ok(sampled);
@@ -73,11 +79,13 @@ fn publication_payload_value(
     cues: &[Cue],
     indices: &[usize],
     sampled: bool,
+    title_max_width: usize,
 ) -> Value {
     let source_url = meta.webpage_url.as_deref().unwrap_or(&meta.url);
     json!({
         "task": "publish_metadata",
         "transfer_mode": mode.to_string(),
+        "title_max_width": title_max_width,
         "youtube": {
             "title": meta.title,
             "description": meta.description.as_deref().unwrap_or(""),
@@ -177,11 +185,51 @@ fn set_feedback(payload: &mut Value, feedback: &str, budget: usize) {
     }
 }
 
-fn repair_publication_metadata(metadata: &PublicationMetadata) -> PublicationMetadata {
+/// 校验频道标题前缀（如 `[SANS]`）。前缀会原样进入投稿标题，所以遵守同样的内容规则。
+pub fn normalize_title_prefix(prefix: &str) -> Result<String> {
+    let prefix = prefix.trim();
+    validate_text_field("标题前缀", prefix, MAX_TITLE_PREFIX_WIDTH)?;
+    if has_link_or_hashtag(prefix) || prefix.chars().any(is_emoji) {
+        bail!("标题前缀含链接、话题或 emoji")
+    }
+    Ok(prefix.to_string())
+}
+
+/// 去掉标题里与频道前缀重复的【荒野乱斗】【频道名】标记；只剩标记时保留原标题。
+fn strip_redundant_tags(title: &str, prefix: &str, channel_name: &str) -> String {
+    let redundant = [
+        CORE_TAG,
+        channel_name.trim(),
+        prefix.trim_matches(['[', ']']),
+    ];
+    let mut kept = String::new();
+    let mut rest = title;
+    while let Some((before, after)) = rest.split_once('【') {
+        let Some((tag, tail)) = after.split_once('】') else {
+            break;
+        };
+        kept.push_str(before);
+        if !redundant
+            .iter()
+            .any(|name| tag.trim().eq_ignore_ascii_case(name))
+        {
+            kept.push_str(&format!("【{tag}】"));
+        }
+        rest = tail;
+    }
+    kept.push_str(rest);
+    let kept = kept.trim();
+    if kept.is_empty() { title } else { kept }.to_string()
+}
+
+fn repair_publication_metadata(
+    metadata: &PublicationMetadata,
+    title_max_width: usize,
+) -> PublicationMetadata {
     PublicationMetadata {
         title: shorten_to_chinese_width(
             &sanitize_publication_text(&metadata.title),
-            MAX_TITLE_WIDTH,
+            title_max_width,
         ),
         dynamic: shorten_to_chinese_width(
             &sanitize_publication_text(&metadata.dynamic),
@@ -231,8 +279,11 @@ fn shorten_to_chinese_width(text: &str, max_width: usize) -> String {
     format!("{shortened}{ELLIPSIS}")
 }
 
-fn validate_publication_metadata(metadata: &PublicationMetadata) -> Result<()> {
-    validate_text_field("标题", &metadata.title, MAX_TITLE_WIDTH)?;
+fn validate_publication_metadata(
+    metadata: &PublicationMetadata,
+    title_max_width: usize,
+) -> Result<()> {
+    validate_text_field("标题", &metadata.title, title_max_width)?;
     validate_text_field("动态", &metadata.dynamic, MAX_DYNAMIC_WIDTH)?;
     if has_link_or_hashtag(&metadata.title) {
         bail!("标题含链接或话题")
@@ -428,11 +479,11 @@ impl Pipeline {
         let Some(saved) = self.db.publication_metadata(job_id)? else {
             return Ok(None);
         };
-        if validate_publication_metadata(&saved).is_ok() {
+        if validate_publication_metadata(&saved, MAX_TITLE_WIDTH).is_ok() {
             return Ok(Some(saved));
         }
-        let repaired = repair_publication_metadata(&saved);
-        if validate_publication_metadata(&repaired).is_err() {
+        let repaired = repair_publication_metadata(&saved, MAX_TITLE_WIDTH);
+        if validate_publication_metadata(&repaired, MAX_TITLE_WIDTH).is_err() {
             tracing::warn!(job_id, "已保存的投稿元数据无法清洗通过校验，需要重新准备");
             return Ok(None);
         }
@@ -449,18 +500,29 @@ impl Pipeline {
     ) -> Result<()> {
         let budget = self.ai_token_budget()?;
         let mut stage = self.ai_stage(job_id, "publish_metadata", &self.config.ai.model)?;
-        let mut payload = build_publication_payload(mode, meta, cues, budget)?;
+        // 前缀由程序拼接，不交给 AI；AI 标题只能用扣除前缀后的宽度，落库的是最终标题。
+        let channel = self
+            .db
+            .channel_title_prefix(job_id, meta.channel_id.as_deref())?;
+        let prefix = channel.as_ref().map_or("", |(prefix, _)| prefix.as_str());
+        let title_max_width = MAX_TITLE_WIDTH.saturating_sub(chinese_width(prefix));
+        let mut payload = build_publication_payload(mode, meta, cues, budget, title_max_width)?;
         for attempt in 0..=PUBLICATION_FEEDBACK_RETRIES {
             let r = match self.call_ai(job_id, stage.id(), &payload).await {
                 Ok(result) => result,
                 Err(error) => return Err(stage.fail_now(error, 0)),
             };
             let duration_ms = r.duration_ms;
-            let metadata = match parse_publication_metadata(&r.value) {
+            let mut metadata = match parse_publication_metadata(&r.value) {
                 Ok(metadata) => metadata,
                 Err(error) => return Err(stage.fail(error, duration_ms, 0)),
             };
-            let (metadata, detail) = if let Err(error) = validate_publication_metadata(&metadata) {
+            if let Some((prefix, name)) = &channel {
+                metadata.title = strip_redundant_tags(&metadata.title, prefix, name);
+            }
+            let (mut metadata, detail) = if let Err(error) =
+                validate_publication_metadata(&metadata, title_max_width)
+            {
                 if attempt < PUBLICATION_FEEDBACK_RETRIES {
                     let feedback = format!(
                         "上一轮输出被拒绝：{error}。请按原因修正（通常需要缩短标题/动态）后重新输出完整 JSON。"
@@ -470,8 +532,9 @@ impl Pipeline {
                 }
                 // 模型已经用尽反馈重写机会。对可确定修复的清洗/宽度问题做一次
                 // 本地兜底，避免外层把整条视频重新跑 5 次、重复消耗 AI 调用。
-                let repaired = repair_publication_metadata(&metadata);
-                if let Err(repair_error) = validate_publication_metadata(&repaired) {
+                let repaired = repair_publication_metadata(&metadata, title_max_width);
+                if let Err(repair_error) = validate_publication_metadata(&repaired, title_max_width)
+                {
                     return Err(stage.fail(
                         repair_error.context(format!("AI 最终输出校验失败: {error}")),
                         duration_ms,
@@ -484,6 +547,7 @@ impl Pipeline {
                 let detail = format!("{} 次尝试后通过校验", attempt + 1);
                 (metadata, detail)
             };
+            metadata.title.insert_str(0, prefix);
             if let Err(error) = self.db.save_publication_metadata(job_id, &metadata) {
                 return Err(stage.fail(error, duration_ms, 0));
             }
@@ -522,12 +586,12 @@ mod tests {
             raw_json: "{}".into(),
         };
 
-        let repaired = repair_publication_metadata(&metadata);
+        let repaired = repair_publication_metadata(&metadata, MAX_TITLE_WIDTH);
         assert!(chinese_width(&repaired.title) <= MAX_TITLE_WIDTH);
         assert!(chinese_width(&repaired.dynamic) <= MAX_DYNAMIC_WIDTH);
         assert!(repaired.title.ends_with('…'));
         assert!(repaired.dynamic.ends_with('…'));
-        validate_publication_metadata(&repaired).unwrap();
+        validate_publication_metadata(&repaired, MAX_TITLE_WIDTH).unwrap();
     }
 
     fn parse_upload_args(args: Vec<String>) -> clap::ArgMatches {
@@ -614,9 +678,98 @@ mod tests {
             tags: vec![CORE_TAG.into(), "排位赛".into()],
             ..parsed
         };
-        assert!(validate_publication_metadata(&saved).is_err());
-        let accepted = repair_publication_metadata(&saved);
-        validate_publication_metadata(&accepted).unwrap();
+        assert!(validate_publication_metadata(&saved, MAX_TITLE_WIDTH).is_err());
+        let accepted = repair_publication_metadata(&saved, MAX_TITLE_WIDTH);
+        validate_publication_metadata(&accepted, MAX_TITLE_WIDTH).unwrap();
         assert_eq!(accepted.tags, vec![CORE_TAG.to_string()]);
+    }
+
+    #[test]
+    fn redundant_channel_tags_are_removed_only_when_text_remains() {
+        let strip = |title| strip_redundant_tags(title, "[Sitetampo]", "してたんぽ");
+        assert_eq!(
+            strip("【荒野乱斗】后手选人最强！【してたんぽ】"),
+            "后手选人最强！"
+        );
+        assert_eq!(strip("【荒野乱斗】太强了【sitetampo】"), "太强了");
+        assert_eq!(strip("冲击职业段位【直播】"), "冲击职业段位【直播】");
+        assert_eq!(strip("【荒野乱斗】"), "【荒野乱斗】");
+        assert_eq!(strip("未闭合【荒野乱斗"), "未闭合【荒野乱斗");
+    }
+
+    #[test]
+    fn title_prefix_rejects_unusable_values() {
+        assert_eq!(
+            normalize_title_prefix(" [BSC Highlights] ").unwrap(),
+            "[BSC Highlights]"
+        );
+        for bad in ["", " ", "[a\nb]", "[#bs]", "[❄️]", "[aaaaaaaaaaaaaaaaaaaa]"] {
+            assert!(normalize_title_prefix(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn channel_prefix_is_added_once_and_only_the_ai_title_is_shortened() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = crate::Database::open(&directory.path().join("state.db")).unwrap();
+        let channel = db
+            .add_channel("UC-test", "sans", "url", "feed", TransferMode::Direct)
+            .unwrap();
+        let job = |video_id, channel_id| {
+            db.create_job(crate::NewJob {
+                channel_id,
+                video_id,
+                url: "https://youtu.be/video",
+                title: None,
+                published: None,
+                updated: None,
+                transfer_mode: TransferMode::Direct,
+            })
+            .unwrap()
+            .unwrap()
+        };
+        let mut config = crate::Config::default();
+        crate::pipeline::testing::mock_ai(&mut config, directory.path(), |request| {
+            // 频道有前缀时 AI 总是超宽，走到最后的确定性裁剪。
+            let long = request.to_string().contains("title_max_width\\\":64");
+            let title = if long {
+                "世界第一冲分实录".repeat(8)
+            } else {
+                "全球第一冲分".to_string()
+            };
+            (
+                axum::http::StatusCode::OK,
+                crate::pipeline::testing::completion(json!({"title": title, "dynamic": "动态。"})),
+            )
+        })
+        .await;
+        let pipeline = Pipeline::new(config, db.clone());
+        let publish = async |id: &str, meta: &VideoMetadata| {
+            pipeline
+                .publish_metadata(id, TransferMode::Direct, meta, None)
+                .await
+                .unwrap();
+            pipeline.saved_publication(id).unwrap().unwrap().title
+        };
+
+        let plain = job("plainVID000", Some(channel));
+        assert_eq!(publish(&plain, &metadata()).await, "全球第一冲分");
+
+        db.set_channel_title_prefix(channel, Some("[SANS]"))
+            .unwrap();
+        // 手动任务没有 channel_id，靠视频元数据里的 YouTube 频道 ID 认出频道。
+        for id in [job("trackedVID0", Some(channel)), job("manualVID00", None)] {
+            let title = publish(&id, &metadata()).await;
+            assert!(title.starts_with("[SANS]世界第一"), "{title}");
+            assert!(title.ends_with('…'), "{title}");
+            assert!(chinese_width(&title) <= MAX_TITLE_WIDTH);
+            assert_eq!(title.matches("[SANS]").count(), 1);
+        }
+        let mut other = metadata();
+        other.channel_id = Some("UC-other".into());
+        assert_eq!(
+            publish(&job("otherVID000", None), &other).await,
+            "全球第一冲分"
+        );
     }
 }

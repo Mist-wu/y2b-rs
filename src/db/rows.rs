@@ -151,6 +151,7 @@ pub(super) fn channel_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Channe
         data_api_etag: r.get(13)?,
         websub_lease_expires_at: parse_opt(r.get(14)?)?,
         websub_last_received_at: parse_opt(r.get(15)?)?,
+        title_prefix: r.get(17)?,
     })
 }
 

@@ -386,6 +386,15 @@ impl Database {
                  VALUES(26,CURRENT_TIMESTAMP),(27,CURRENT_TIMESTAMP);",
         )?;
         tx.commit()?;
+
+        // v28: 每个频道可配置投稿标题前缀，NULL 表示不加。
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        add_columns(&tx, "channels", &[("title_prefix", "TEXT")])?;
+        tx.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(28,CURRENT_TIMESTAMP)",
+            [],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 

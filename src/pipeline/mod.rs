@@ -37,6 +37,7 @@ mod upload;
 
 pub(crate) use ai::read_api_key;
 pub use cc::{CC_INITIAL_DELAY_SECONDS, CC_MAX_ATTEMPTS};
+pub use publication::normalize_title_prefix;
 pub use upload::NEXT_BILIBILI_SUBMIT_AT;
 
 /// YouTube 的整数秒元数据与容器时长会有轻微舍入差异；超过这个范围通常意味着

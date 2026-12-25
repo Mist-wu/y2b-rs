@@ -141,6 +141,14 @@ enum ChannelCmd {
         #[arg(long)]
         clear: bool,
     },
+    /// 查看或设置投稿标题前缀，如 `[SANS]`；只影响之后生成的标题。
+    SetPrefix {
+        id: i64,
+        #[arg(conflicts_with = "clear", value_parser = y2b_rs::pipeline::normalize_title_prefix)]
+        prefix: Option<String>,
+        #[arg(long)]
+        clear: bool,
+    },
     Add {
         #[arg(long, value_parser = y2b_rs::config::normalize_source_lang)]
         source_lang: Option<String>,
@@ -476,17 +484,29 @@ async fn main() -> Result<()> {
                         .unwrap_or(&config.translation.source_lang)
                 );
             }
+            ChannelCmd::SetPrefix { id, prefix, clear } => {
+                if clear || prefix.is_some() {
+                    db.set_channel_title_prefix(id, prefix.as_deref())?;
+                }
+                let channel = db.channel(id)?;
+                println!(
+                    "频道 {id} {} 标题前缀={}",
+                    channel.name,
+                    channel.title_prefix.as_deref().unwrap_or("无")
+                );
+            }
             ChannelCmd::List => {
                 for c in db.list_channels()? {
                     println!(
-                        "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                         c.id,
                         if c.enabled { "on" } else { "off" },
                         c.transfer_mode,
                         c.priority,
                         c.name,
                         c.youtube_channel_id,
-                        c.source_lang.as_deref().unwrap_or("-")
+                        c.source_lang.as_deref().unwrap_or("-"),
+                        c.title_prefix.as_deref().unwrap_or("-")
                     )
                 }
             }
