@@ -342,6 +342,25 @@ fn retry_delay_seconds(attempt: i64) -> i64 {
     .max(600) as i64
 }
 
+/// 并行执行原片下载和文案／字幕。
+///
+/// 下载失败时立即取消另一侧；反过来，文案或字幕失败时让下载继续完成再返回错误。
+/// 成片会被下次重试直接复用，而中途取消会丢掉已下载的部分并整片重下。
+async fn join_keeping_download<V, T>(
+    download: impl Future<Output = Result<V>>,
+    text: impl Future<Output = Result<T>>,
+) -> Result<(V, T)> {
+    tokio::pin!(download, text);
+    tokio::select! {
+        video = &mut download => Ok((video?, text.await?)),
+        text = &mut text => {
+            let video = download.await;
+            let text = text?;
+            Ok((video?, text))
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PrepareFailureClass {
     GlobalAi,
@@ -682,26 +701,30 @@ impl Pipeline {
         )?;
         let mut stage = StageGuard::start(&self.db, &job.id, "metadata", None, None, None)?;
         let monitor = Monitor::new(self.config.clone(), self.db.clone())?;
-        let (meta, peak, duration) = match monitor.fetch_metadata(&job.url).await {
-            Ok(result) => result,
-            Err(error) => {
-                // 直播/预约内容不是故障，单独标记为 deferred 便于审计区分。
-                let status = if is_live_content_pending(&error) {
-                    "deferred"
-                } else {
-                    "failed"
-                };
-                let elapsed = stage.elapsed_ms();
-                stage.finish(status, elapsed, 0, Some(&error.to_string()))?;
-                return Err(note_youtube_failure(
-                    &self.db,
-                    DownloadStage::Prepare,
-                    job.channel_id,
-                    &job.video_id,
-                    error,
-                )?);
-            }
-        };
+        // 字幕模式顺带取回字幕轨列表，少一次 yt-dlp 提取，也少一次对 YouTube 的请求。
+        let tracks_template = (job.transfer_mode == TransferMode::Translated)
+            .then_some(subtitle_flow::SUBTITLE_TRACKS_TEMPLATE);
+        let (meta, tracks, peak, duration) =
+            match monitor.fetch_metadata_with(&job.url, tracks_template).await {
+                Ok(result) => result,
+                Err(error) => {
+                    // 直播/预约内容不是故障，单独标记为 deferred 便于审计区分。
+                    let status = if is_live_content_pending(&error) {
+                        "deferred"
+                    } else {
+                        "failed"
+                    };
+                    let elapsed = stage.elapsed_ms();
+                    stage.finish(status, elapsed, 0, Some(&error.to_string()))?;
+                    return Err(note_youtube_failure(
+                        &self.db,
+                        DownloadStage::Prepare,
+                        job.channel_id,
+                        &job.video_id,
+                        error,
+                    )?);
+                }
+            };
         stage.finish("completed", duration, peak, None)?;
         let published = job.published_at.or_else(|| {
             meta.timestamp
@@ -749,17 +772,19 @@ impl Pipeline {
                 .event(Some(&job.id), "info", "复用已校验的投稿文案")?;
             (video, job.transfer_mode, JobStatus::Completed)
         } else if job.transfer_mode == TransferMode::Direct {
-            let (video, _) = tokio::try_join!(
+            let (video, _) = join_keeping_download(
                 download,
-                self.publish_metadata(&job.id, TransferMode::Direct, &meta, None)
-            )?;
+                self.publish_metadata(&job.id, TransferMode::Direct, &meta, None),
+            )
+            .await?;
             (video, TransferMode::Direct, JobStatus::Completed)
         } else {
             self.validate_subtitle_caches(&job.id, &meta.id, &work)?;
-            let (video, subtitle) = tokio::try_join!(
+            let (video, subtitle) = join_keeping_download(
                 download,
-                self.prepare_subtitle_with_provenance(job, &meta, &work)
-            )?;
+                self.prepare_subtitle_with_provenance(job, &meta, &work, tracks),
+            )
+            .await?;
             let (mode, status) = if subtitle.is_some() {
                 (TransferMode::Translated, JobStatus::Completed)
             } else {
@@ -1123,6 +1148,122 @@ echo '{"format":{"duration":"120"},"streams":[{"codec_type":"video","width":1920
             })?
             .unwrap();
         pipeline.download_video(&id, &meta.url, &meta, &work).await
+    }
+
+    #[tokio::test]
+    async fn failed_text_keeps_the_download_but_failed_download_cancels_text() {
+        use std::cell::Cell;
+        let finished = Cell::new(false);
+        let slow = async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            finished.set(true);
+            Ok(())
+        };
+        let error = join_keeping_download(slow, async { Err::<(), _>(anyhow::anyhow!("text")) })
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "text");
+        assert!(finished.get());
+
+        let error = join_keeping_download(
+            async { Err::<(), _>(anyhow::anyhow!("download")) },
+            std::future::pending::<Result<()>>(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "download");
+    }
+
+    /// 从领取到 `ready_to_upload` 的完整准备流程：字幕轨列表随元数据一起取回，
+    /// 每条视频只运行三次 yt-dlp（元数据、原片、字幕）。
+    #[tokio::test]
+    async fn translated_job_lists_subtitle_tracks_with_the_metadata() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let script = |name: &str, body: String| {
+            let path = root.join(name);
+            fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let covers = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cover_url = format!("http://{}/cover", covers.local_addr().unwrap());
+        let router =
+            axum::Router::new().route("/cover", axum::routing::get(|| async { "thumbnail" }));
+        tokio::spawn(async move { axum::serve(covers, router).await });
+
+        let mut config = Config::default();
+        config.runtime.data_dir = root.into();
+        config.runtime.download_dir = root.join("downloads");
+        config.storage.stop_free_gib = 0;
+        config.youtube.yt_dlp = script(
+            "yt-dlp",
+            format!(
+                r#"echo "$*" >> '{log}'
+case "$*" in
+  *--print*)
+    echo '{{"id":"translate01","title":"Ranked","duration":120,"thumbnail":"{cover_url}","live_status":"not_live"}}'
+    echo '{{"subtitles":{{}},"automatic_captions":{{"en":[{{"url":"https://y/api/timedtext?lang=en"}}]}}}}'
+    exit 0 ;;
+esac
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; esac; shift; done
+case "$out" in
+  *language*) printf 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello\n' > "$(printf %s "$out" | sed 's/%(language)s.%(ext)s/en.vtt/')" ;;
+  *) head -c 2048 /dev/zero > "$(printf %s "$out" | sed 's/%(ext)s/mp4/')" ;;
+esac
+"#,
+                log = root.join("calls").display()
+            ),
+        );
+        config.render.ffprobe = script(
+            "ffprobe",
+            r#"echo '{"format":{"duration":"120"},"streams":[{"codec_type":"video","width":1920,"height":1080},{"codec_type":"audio"}]}'"#.into(),
+        );
+        config.render.ffmpeg = script(
+            "ffmpeg",
+            "for out do :; done\nprintf '\\377\\330\\377JPEG' > \"$out\"\n".into(),
+        );
+        testing::mock_ai(&mut config, root, |request| {
+            let payload: Value =
+                serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
+            let reply = match payload["task"].as_str().unwrap() {
+                "segment" => serde_json::json!({"ranges":[{"start":0,"end":0}]}),
+                "translate" => serde_json::json!({"translations":[{"i":0,"text":"你好"}]}),
+                _ => serde_json::json!({"title":"排位赛","dynamic":"一场精彩的排位对局。"}),
+            };
+            (axum::http::StatusCode::OK, testing::completion(reply))
+        })
+        .await;
+        let db = Database::open(&root.join("state.db")).unwrap();
+        let id = db
+            .create_job(NewJob {
+                channel_id: None,
+                video_id: "translate01",
+                url: "https://www.youtube.com/watch?v=translate01",
+                title: None,
+                published: Some(chrono::Utc::now()),
+                updated: None,
+                transfer_mode: TransferMode::Translated,
+            })
+            .unwrap()
+            .unwrap();
+        let job = db.claim_next_prepare_job().unwrap().unwrap();
+        Pipeline::new(config, db.clone())
+            .prepare_job(job)
+            .await
+            .unwrap();
+        let job = db.get_job(&id).unwrap().unwrap();
+        assert_eq!(job.status, JobStatus::ReadyToUpload);
+        assert!(matches!(
+            db.prepared_upload(&id).unwrap().unwrap(),
+            PreparedUpload::Submission {
+                mode: TransferMode::Translated,
+                ..
+            }
+        ));
+        let calls = fs::read_to_string(root.join("calls")).unwrap();
+        assert_eq!(calls.lines().count(), 3, "{calls}");
     }
 
     const MEDIA_403: &str = "ERROR: unable to download video data: HTTP Error 403: Forbidden";

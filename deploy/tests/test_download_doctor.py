@@ -131,6 +131,9 @@ class DownloadDoctorTests(unittest.TestCase):
         for error, anonymous_ok, clients, expected in [
             ("ERROR: unable to download video data: HTTP Error 403: Forbidden", True, 2, True),
             ("ERROR: Unable to download video subtitles for 'en': HTTP Error 429: Too Many Requests", False, 2, False),
+            ("WARNING: [youtube] id: Unable to download API page: HTTP Error 403: Forbidden\n"
+             "ERROR: [youtube] id: Requested format is not available.", True, 2, True),
+            ("WARNING: HTTP Error 403: Forbidden\nERROR: [youtube] id: Private video", True, 1, False),
             ("ERROR: [youtube] id: Private video", True, 1, False),
         ]:
             commands = []

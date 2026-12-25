@@ -147,8 +147,13 @@ class Probe:
                 line.startswith("error: [youtube] ") and line.replace("’", "'").endswith(
                     (": this content isn't available.", ": video unavailable. this content isn't available."))
                 for line in detail.splitlines())
-            refused = any(line.startswith("error: ") and ("http error 403" in line or "http error 429" in line)
-                          for line in detail.splitlines())
+            # A refused player API reports its status on a WARNING line only; the
+            # final error is then a missing format.
+            errors = [line for line in detail.splitlines() if line.startswith("error: ")]
+            no_formats = any("requested format is not available" in line or "no video formats found" in line
+                             for line in errors)
+            refused = any("http error 403" in line or "http error 429" in line
+                          for line in (detail.splitlines() if no_formats else errors))
             return code == 0 and valid, parser, transient, refused
 
 

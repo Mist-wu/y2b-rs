@@ -10,6 +10,7 @@ use crate::config::{BatchMode, Config, matches_source_lang};
 use crate::model::Job;
 use crate::model::VideoMetadata;
 use crate::monitor::run_ytdlp_with_fallback;
+use crate::process::ProcessOutput;
 use crate::subtitle::{self, Cue};
 use anyhow::{Context, Result, bail};
 use futures::{StreamExt, stream};
@@ -353,7 +354,7 @@ async fn ai_retry_backoff(attempt: usize) {
     .await;
 }
 
-const SUBTITLE_TRACKS_TEMPLATE: &str = "%(.{subtitles,automatic_captions})j";
+pub(super) const SUBTITLE_TRACKS_TEMPLATE: &str = "%(.{subtitles,automatic_captions})j";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SubtitleTrackKind {
@@ -813,8 +814,11 @@ impl Pipeline {
         job: &Job,
         meta: &VideoMetadata,
         work: &Path,
+        tracks: Option<String>,
     ) -> Result<Option<Vec<Cue>>> {
-        let result = self.prepare_translated_subtitle(job, meta, work).await;
+        let result = self
+            .prepare_translated_subtitle(job, meta, work, tracks)
+            .await;
         // 本次运行可能刚识别出视频语言；缓存路径和 provenance 以识别后的语言为准。
         let resolved = self.for_job(job)?.config;
         let (_, translated, provenance_path) =
@@ -833,13 +837,19 @@ impl Pipeline {
 
     /// 复用完整缓存，缺失时下载字幕或续传翻译批次。
     /// 配置的源语言没有字幕轨、而视频有其他语言的原声字幕时，改用该语言重走一遍。
+    ///
+    /// `tracks` 是元数据阶段已取回的字幕轨列表；为空时下载前再查询一次。
     pub(super) async fn prepare_translated_subtitle(
         &self,
         job: &Job,
         meta: &VideoMetadata,
         work: &Path,
+        tracks: Option<String>,
     ) -> Result<Option<Vec<Cue>>> {
-        let error = match self.prepare_subtitle_in_source_lang(job, meta, work).await {
+        let error = match self
+            .prepare_subtitle_in_source_lang(job, meta, work, tracks)
+            .await
+        {
             Err(error) => error,
             done => return done,
         };
@@ -853,7 +863,7 @@ impl Pipeline {
         detected.config.translation.source_lang = language;
         detected.detect_source_lang = false;
         detected
-            .prepare_subtitle_in_source_lang(job, meta, work)
+            .prepare_subtitle_in_source_lang(job, meta, work, None)
             .await
     }
 
@@ -862,6 +872,7 @@ impl Pipeline {
         job: &Job,
         meta: &VideoMetadata,
         work: &Path,
+        tracks: Option<String>,
     ) -> Result<Option<Vec<Cue>>> {
         let (segmented, translated, _) =
             translation_cache_paths(work, &meta.id, &self.config.translation.source_lang);
@@ -919,7 +930,10 @@ impl Pipeline {
             Some(cues) => cues,
             None => {
                 tokio::fs::create_dir_all(work).await?;
-                let Some(fresh) = self.segment_uncached(job, meta, work, &segmented).await? else {
+                let Some(fresh) = self
+                    .segment_uncached(job, meta, work, &segmented, tracks)
+                    .await?
+                else {
                     return Ok(None);
                 };
                 fresh
@@ -937,9 +951,10 @@ impl Pipeline {
         meta: &VideoMetadata,
         work: &Path,
         segmented: &Path,
+        tracks: Option<String>,
     ) -> Result<Option<Vec<Cue>>> {
         let Some(raw_sub) = self
-            .download_subtitle(&job.id, &job.url, &meta.id, work)
+            .download_subtitle(&job.id, &job.url, &meta.id, work, tracks)
             .await?
         else {
             return Ok(None);
@@ -968,6 +983,7 @@ impl Pipeline {
         url: &str,
         video_id: &str,
         work: &Path,
+        tracks: Option<String>,
     ) -> Result<Option<PathBuf>> {
         let mut stage = StageGuard::start(&self.db, job_id, "subtitle_download", None, None, None)?;
         if let Some(cached) = {
@@ -981,7 +997,7 @@ impl Pipeline {
             return Ok(Some(cached));
         }
 
-        // 先做一次有界的元数据查询，再只下载选中的单条轨道。不能直接使用
+        // 先拿到轨道列表，再只下载选中的单条轨道。不能直接使用
         // `en.*`：它会匹配所有“英文源翻译成其他语言”的自动字幕。
         let probe = |cmd: &mut Command| {
             cmd.args([
@@ -995,9 +1011,17 @@ impl Pipeline {
         };
         let youtube = &self.config.youtube;
         let timeout = Duration::from_secs(120);
-        let probed = match run_ytdlp_with_fallback(youtube, &self.db, timeout, probe).await {
-            Ok(output) => output,
-            Err(error) => return Err(stage.fail_now(error, 0)).context("字幕轨道查询失败"),
+        let probed = match tracks {
+            Some(stdout) => ProcessOutput {
+                stdout,
+                stderr: String::new(),
+                duration_ms: 0,
+                peak_rss_kib: 0,
+            },
+            None => match run_ytdlp_with_fallback(youtube, &self.db, timeout, probe).await {
+                Ok(output) => output,
+                Err(error) => return Err(stage.fail_now(error, 0)).context("字幕轨道查询失败"),
+            },
         };
         let metadata = match parse_subtitle_tracks(&probed.stdout) {
             Ok(metadata) => metadata,
@@ -1629,7 +1653,7 @@ printf 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHallo Welt\n' > "$file"
         let first = pipeline.for_job(&job).unwrap();
         assert_eq!(first.config.translation.source_lang, "en");
         let cues = first
-            .prepare_translated_subtitle(&job, &meta, &work)
+            .prepare_translated_subtitle(&job, &meta, &work, None)
             .await
             .unwrap()
             .unwrap();
@@ -1645,7 +1669,7 @@ printf 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHallo Welt\n' > "$file"
         let again = pipeline.for_job(&job).unwrap();
         assert_eq!(again.config.translation.source_lang, "de");
         again
-            .prepare_translated_subtitle(&job, &meta, &work)
+            .prepare_translated_subtitle(&job, &meta, &work, None)
             .await
             .unwrap()
             .unwrap();

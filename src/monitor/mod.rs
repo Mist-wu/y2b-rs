@@ -10,7 +10,10 @@ pub(crate) use ytdlp::{
     YoutubeDownloadError, is_permanently_unavailable_source, is_youtube_refusal,
     note_youtube_failure, run_ytdlp_with_fallback,
 };
-pub use ytdlp::{contains_live_markers, exceeds_duration_limit, is_live_content_pending};
+pub use ytdlp::{
+    contains_live_markers, exceeds_duration_limit, fallback_routes, is_live_content_pending,
+    saved_route,
+};
 
 use crate::{
     config::Config,

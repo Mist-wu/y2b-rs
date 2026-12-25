@@ -368,7 +368,7 @@ impl Pipeline {
         let work = self.config.runtime.download_dir.join(&meta.id);
         let Some(subtitle) = self
             .for_job(job)?
-            .prepare_translated_subtitle(job, meta, &work)
+            .prepare_translated_subtitle(job, meta, &work, None)
             .await?
         else {
             let bvid = job.bvid.as_deref().unwrap_or_default();
@@ -600,7 +600,7 @@ mod tests {
         assert_eq!(ready[1].content, "第二句");
         // 主准备入口也应复用同一份完整结果，不再次翻译。
         let prepared = pipeline
-            .prepare_translated_subtitle(&job, &meta, &work)
+            .prepare_translated_subtitle(&job, &meta, &work, None)
             .await
             .unwrap()
             .unwrap();

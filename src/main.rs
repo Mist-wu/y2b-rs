@@ -22,7 +22,7 @@ use y2b_rs::{
         download_repair::{DownloadRoute, ROUTE_TTL_HOURS},
     },
     model::{ChannelPriority, JobStatus, TransferMode},
-    monitor::Monitor,
+    monitor::{Monitor, fallback_routes, saved_route},
     pipeline::Pipeline,
     process::run_monitored,
     websub,
@@ -758,36 +758,23 @@ async fn controls_pass_route(
     require_all
 }
 
-/// 直连各地址族在前、备用代理最后；跳过当前已在使用的路由。
-fn fallback_routes(config: &Config, current: DownloadRoute) -> Vec<DownloadRoute> {
-    [DownloadRoute::Family(4), DownloadRoute::Family(6)]
-        .into_iter()
-        .chain(
-            config
-                .youtube
-                .proxy
-                .is_some()
-                .then_some(DownloadRoute::Proxy),
-        )
-        .filter(|route| *route != current)
-        .collect()
-}
-
 /// 对照视频在当前路由全部失败时改用其他路由重试；YouTube 会单独拒绝某一地址族
 /// 或整个服务器 IP，表现为“Video unavailable”而非网络错误，下载诊断的跨频道阈值
 /// 此时凑不齐。
 async fn probe_youtube(config: &Config, db: &Database) -> Result<()> {
     let monitor = Monitor::new(config.clone(), db.clone())?;
+    let current = saved_route(&config.youtube, &db.download_profile()?);
     let mut last_error = None;
+    // 只探测当前路由，不用会自动换路由的 `fetch_metadata`：单个对照被单独拒绝时，
+    // 应当先看其他对照，而不是立刻切走。
     for url in config.youtube.control_urls() {
-        match monitor.fetch_metadata(url).await {
-            Ok(_) => return Ok(()),
+        match monitor.probe_route(url, current).await {
+            Ok(()) => return Ok(()),
             Err(error) => last_error = Some(error),
         }
     }
     let error = last_error.context("未配置 YouTube 对照视频")?;
-    let current = db.download_profile()?.effective_route();
-    for route in fallback_routes(config, current) {
+    for route in fallback_routes(&config.youtube, current) {
         if controls_pass_route(&monitor, config, route, false).await {
             let label = route.label();
             let message = format!(
@@ -826,7 +813,7 @@ async fn refresh_download_route(config: &Config, db: &Database) -> Result<()> {
         message
     } else {
         let mut switched = None;
-        for route in fallback_routes(config, pinned) {
+        for route in fallback_routes(&config.youtube, pinned) {
             if controls_pass_route(&monitor, config, route, false).await {
                 let next = route.label();
                 let message = format!(
