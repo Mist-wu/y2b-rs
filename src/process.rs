@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use std::collections::HashSet;
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -134,6 +135,43 @@ impl Drop for ProcessGroupGuard {
     }
 }
 
+/// 每次运行外部命令专用的临时目录，经 `TMPDIR` 传给子进程。
+///
+/// yt-dlp 是 PyInstaller onefile，启动时向临时目录解压约 85 MB；被 SIGKILL 终止时
+/// 它没有机会自行清理。目录归本进程所有，因此无论正常退出、超时还是取消都能删除。
+struct RunTempDir(PathBuf);
+
+impl RunTempDir {
+    fn new() -> Result<Self> {
+        let dir = tempfile::Builder::new()
+            .prefix("y2b-run-")
+            .tempdir()
+            .context("创建子进程临时目录失败")?;
+        Ok(Self(dir.keep()))
+    }
+}
+
+impl Drop for RunTempDir {
+    fn drop(&mut self) {
+        // 正常退出的命令已自行清理，只剩空目录。
+        if std::fs::remove_dir(&self.0).is_ok() {
+            return;
+        }
+        // 取消路径不能等待，而刚收到 SIGKILL 的进程可能还在写入，所以放到独立线程重试。
+        let path = std::mem::take(&mut self.0);
+        std::thread::spawn(move || {
+            for _ in 0..50 {
+                match std::fs::remove_dir_all(&path) {
+                    Ok(()) => return,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                    Err(_) => std::thread::sleep(Duration::from_millis(100)),
+                }
+            }
+            tracing::warn!(path = %path.display(), "清理子进程临时目录失败");
+        });
+    }
+}
+
 fn take_captured(
     stdout_capture: &Arc<Mutex<Vec<u8>>>,
     stderr_capture: &Arc<Mutex<Vec<u8>>>,
@@ -180,7 +218,10 @@ pub(crate) async fn run_monitored_ref(
     command: &mut Command,
     timeout: Duration,
 ) -> Result<ProcessOutput> {
+    // 必须先于子进程和进程组 guard 声明：析构顺序相反，保证先终止进程再删目录。
+    let temp = RunTempDir::new()?;
     command
+        .env("TMPDIR", &temp.0)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -423,6 +464,45 @@ mod tests {
             .parse()
             .unwrap();
         assert_process_killed(descendant, "stdout 管道超时后代进程仍存活").await;
+    }
+
+    #[tokio::test]
+    async fn temp_dir_is_removed_after_success_timeout_and_cancellation() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = |name: &str, tail: &str| {
+            let mut command = Command::new("sh");
+            command.args([
+                "-c",
+                &format!(
+                    r#"mkdir "$TMPDIR/_MEI1" && echo x > "$TMPDIR/_MEI1/lib" && printf %s "$TMPDIR" > '{}'; {tail}"#,
+                    dir.path().join(name).display()
+                ),
+            ]);
+            command
+        };
+
+        run_monitored(script("success", ":"), Duration::from_secs(10))
+            .await
+            .unwrap();
+        run_monitored(script("timeout", "sleep 30"), Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        // 与 `try_join!` 的另一分支失败时相同：future 在子进程运行中途被直接丢弃。
+        let cancelled = run_monitored(script("cancelled", "sleep 30"), Duration::from_secs(30));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), cancelled)
+                .await
+                .is_err()
+        );
+
+        for name in ["success", "timeout", "cancelled"] {
+            let path = PathBuf::from(std::fs::read_to_string(dir.path().join(name)).unwrap());
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while path.exists() {
+                assert!(Instant::now() < deadline, "{name} 的临时目录未删除");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
     }
 
     /// 采样只在有 `/proc` 的平台生效；线程不能被当成子进程重复计入。
