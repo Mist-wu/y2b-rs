@@ -30,6 +30,9 @@ pub(crate) fn is_permanently_unavailable_source(error: &anyhow::Error) -> bool {
         "This video is private",
         "account associated with this video has been terminated",
         "This video is no longer available",
+        // 会员专属：账号没有加入频道，重试不会改变结果。
+        "Join this channel to get access to members-only content",
+        "This video is available to this channel's members",
     ];
     error.chain().any(|cause| {
         let message = cause.to_string();
@@ -49,8 +52,6 @@ pub(crate) fn note_youtube_failure(
     if is_live_content_pending(&error)
         || exceeds_duration_limit(&error)
         || is_permanently_unavailable_source(&error)
-        || text.contains("members-only")
-        || text.contains("join this channel")
     {
         db.reset_download_streak(stage)?;
         return Ok(error);

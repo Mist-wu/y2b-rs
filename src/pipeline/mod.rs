@@ -1042,16 +1042,19 @@ mod tests {
     }
 
     #[test]
-    fn uploader_removed_video_is_permanent_but_transient_network_errors_retry() {
-        let removed = anyhow::anyhow!(
-            "ERROR: [youtube] abc: Video unavailable. This video has been removed by the uploader"
-        )
-        .context("子进程退出码 Some(1)");
-        assert!(is_permanently_unavailable_source(&removed));
-        assert_eq!(
-            classify_prepare_failure(&removed),
-            PrepareFailureClass::PermanentSkip
-        );
+    fn removed_or_members_only_video_is_permanent_but_transient_network_errors_retry() {
+        for message in [
+            "ERROR: [youtube] abc: Video unavailable. This video has been removed by the uploader",
+            "ERROR: [youtube] abc: Join this channel to get access to members-only content like this video, and other exclusive perks.",
+            "ERROR: [youtube] abc: This video is available to this channel's members on level: Fan (or any higher level).",
+        ] {
+            let error = anyhow::anyhow!(message).context("子进程退出码 Some(1)");
+            assert!(is_permanently_unavailable_source(&error));
+            assert_eq!(
+                classify_prepare_failure(&error),
+                PrepareFailureClass::PermanentSkip
+            );
+        }
 
         let timeout = anyhow::anyhow!("ERROR: [youtube] abc: timed out while downloading");
         assert!(!is_permanently_unavailable_source(&timeout));
