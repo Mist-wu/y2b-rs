@@ -83,24 +83,38 @@ class Probe:
             self.cookies.chmod(0o600)
 
     def sample(self, binary, family, url, captions=False):
+        # Mirror the pipeline: only a 403/429 refusal switches to the anonymous
+        # client, so a passing sample means a real job can use this route.
+        parser = False
+        for anonymous in (False, True):
+            ok, client_parser, refused = self._client(binary, family, url, captions, anonymous)
+            if ok:
+                return True, False
+            parser |= client_parser
+            if not refused:
+                break
+        return False, parser
+
+    def _client(self, binary, family, url, captions, anonymous):
         # A transient player refusal can affect either sample. Retry once in a
         # fresh directory, without relaxing the two-sample recovery criterion.
-        ok, parser, transient = self._attempt(binary, family, url, captions)
+        ok, parser, transient, refused = self._attempt(binary, family, url, captions, anonymous)
         if not ok and transient:
             time.sleep(3)
-            ok, second_parser, _ = self._attempt(binary, family, url, captions)
+            ok, second_parser, _, refused = self._attempt(binary, family, url, captions, anonymous)
             parser |= second_parser
-        return ok, parser
+        return ok, parser, refused
 
-    def _attempt(self, binary, family, url, captions):
+    def _attempt(self, binary, family, url, captions, anonymous):
         with tempfile.TemporaryDirectory(dir=self.work) as directory:
             root = Path(directory)
-            cmd = [binary, "--ignore-config", "--js-runtimes", "node", "--extractor-args",
-                   "youtube:player_client=web_creator", "--no-playlist", "--no-progress",
+            cmd = [binary, "--ignore-config", "--js-runtimes", "node", "--no-playlist", "--no-progress",
                    "--socket-timeout", "15", "--retries", "0", "--fragment-retries", "0",
                    "--extractor-retries", "0", "-o", str(root / "sample.%(ext)s")]
-            if self.cookies.exists():
-                cmd.extend(["--cookies", self.cookies])
+            if not anonymous:
+                cmd.extend(["--extractor-args", "youtube:player_client=web_creator"])
+                if self.cookies.exists():
+                    cmd.extend(["--cookies", self.cookies])
             if family == "proxy":
                 cmd.extend(["--proxy", self.proxy])
             elif family:
@@ -109,7 +123,9 @@ class Probe:
                 cmd.extend(["--skip-download", "--write-subs", "--write-auto-subs",
                             "--sub-langs", "en,en-orig", "--sub-format", "vtt"])
             else:
-                cmd.extend(["--test", "--no-part", "-f", "bestvideo/best"])
+                # YouTube may serve only the first minute and refuse the rest, which
+                # --test cannot see. Download the smallest video stream in full.
+                cmd.extend(["--no-part", "-f", "worstvideo[protocol^=https]/worstvideo/worst"])
             # The Rust caller owns the whole process group and the overall deadline.
             with (root / "log").open("w+b") as log:
                 code = subprocess.run([*cmd, "--", url], stdout=log, stderr=subprocess.STDOUT).returncode
@@ -131,7 +147,9 @@ class Probe:
                 line.startswith("error: [youtube] ") and line.replace("’", "'").endswith(
                     (": this content isn't available.", ": video unavailable. this content isn't available."))
                 for line in detail.splitlines())
-            return code == 0 and valid, parser, transient
+            refused = any(line.startswith("error: ") and ("http error 403" in line or "http error 429" in line)
+                          for line in detail.splitlines())
+            return code == 0 and valid, parser, transient, refused
 
 
 def diagnose(args, probe, latest=newer_release):

@@ -126,3 +126,33 @@ class DownloadDoctorTests(unittest.TestCase):
             self.assertEqual(len(directories), attempts)
             self.assertEqual(len(set(directories)), attempts)
         self.assertEqual(sleep.call_count, 2)
+
+    def test_refused_media_is_sampled_in_full_with_the_anonymous_client(self):
+        for error, anonymous_ok, clients, expected in [
+            ("ERROR: unable to download video data: HTTP Error 403: Forbidden", True, 2, True),
+            ("ERROR: Unable to download video subtitles for 'en': HTTP Error 429: Too Many Requests", False, 2, False),
+            ("ERROR: [youtube] id: Private video", True, 1, False),
+        ]:
+            commands = []
+
+            def run(cmd, stdout, stderr):
+                commands.append(cmd)
+                # The refused client leaves a truncated file behind; it must not count.
+                Path(cmd[cmd.index("-o") + 1]).with_suffix(".mp4").write_bytes(b"media")
+                if "--cookies" in cmd or not anonymous_ok:
+                    stdout.write(f"{error}\n".encode())
+                    return Mock(returncode=1)
+                return Mock(returncode=0)
+
+            with tempfile.TemporaryDirectory() as work, patch.object(doctor.subprocess, "run", side_effect=run):
+                cookies = Path(work) / "source.txt"
+                cookies.write_text("cookies")
+                probe = doctor.Probe(Path(work), cookies, "socks5h://127.0.0.1:40000")
+                self.assertEqual(probe.sample("binary", "proxy", "url"), (expected, False))
+            self.assertEqual(len(commands), clients)
+            self.assertIn("youtube:player_client=web_creator", commands[0])
+            self.assertNotIn("--test", commands[0])
+            for command in commands[1:]:
+                self.assertNotIn("--cookies", command)
+                self.assertNotIn("--extractor-args", command)
+                self.assertIn("--proxy", command)
