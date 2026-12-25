@@ -55,3 +55,5 @@ Rust 直接调用 `POST /chat/completions`，固定使用 `deepseek-flash`、关
 > `policy.json` 人工 `curated` › 动态数值 `patterns` › 当前 `active` › 历史 `legacy`
 
 `legacy` 不常驻上下文，但视频明确提到旧地图时仍使用当年的游戏内官译。被规则折叠或来源排除的模型错误存在 `omitted` 供下次重建，不参与运行时注入。JSON 内的 `audit` 字段只是词库生成时的历史模型溯源，不参与运行时模型选择。
+
+词库直接取自官方资源 CDN 的客户端 CSV，`source.fingerprint` 记录所用资源快照的 SHA（brawlapi 镜像停在 2026-10-03，不再作为来源）。`source.generated_at` 是该快照在 CDN 上的 `Last-Modified`；客户端用来转义引号的 `\q` 在生成时已换成中文引号。

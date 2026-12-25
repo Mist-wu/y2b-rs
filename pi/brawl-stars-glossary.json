@@ -3,25 +3,26 @@
   "game_version": null,
   "language_pair": "en-CN",
   "source": {
-    "kind": "Brawl Stars client localization mirror",
-    "api": "https://api.brawlapi.com",
-    "english": "https://api.brawlapi.com/v2/raw/localization/texts",
-    "simplified_chinese": "https://api.brawlapi.com/v2/raw/localization/cn",
-    "patch": "https://api.brawlapi.com/v2/raw/localization/texts_patch",
-    "generated_at": "2026-10-03T16:59:28.000Z"
+    "kind": "Brawl Stars client assets (official CDN)",
+    "api": "https://game-assets.brawlstarsgame.com",
+    "fingerprint": "3c6b490ddf62681565a387afda2f0475d9593964",
+    "english": "https://game-assets.brawlstarsgame.com/3c6b490ddf62681565a387afda2f0475d9593964/localization/texts.csv",
+    "simplified_chinese": "https://game-assets.brawlstarsgame.com/3c6b490ddf62681565a387afda2f0475d9593964/localization/cn.csv",
+    "patch": "https://game-assets.brawlstarsgame.com/3c6b490ddf62681565a387afda2f0475d9593964/localization/texts_patch.csv",
+    "generated_at": "2026-12-10T19:51:46.000Z"
   },
   "selection": {
-    "localization_rows": 16715,
-    "referenced_tids": 5528,
-    "unambiguous_terms": 3881,
-    "ambiguous_terms_excluded": 43,
-    "active_candidates": 3207,
-    "legacy_candidates": 674,
-    "model_failure_inputs": 3606,
-    "active_entries": 2926,
-    "legacy_entries": 622,
+    "localization_rows": 17364,
+    "referenced_tids": 5771,
+    "unambiguous_terms": 4049,
+    "ambiguous_terms_excluded": 47,
+    "active_candidates": 3374,
+    "legacy_candidates": 675,
+    "model_failure_inputs": 3815,
+    "active_entries": 3113,
+    "legacy_entries": 628,
     "pattern_collapsed_entries": 6,
-    "excluded_or_unreferenced_failures": 52,
+    "excluded_or_unreferenced_failures": 68,
     "ignored_reference_paths": [
       "csv_client/billing_packages",
       "csv_client/hints",
@@ -41,12 +42,12 @@
     "model": "deepseek-flash",
     "thinking": "off",
     "strategy": "retain previous corrections and add current model mismatches",
-    "completed_at": "2026-10-28T05:46:35+00:00",
-    "tested": 3881,
-    "exact": 496,
-    "failures": 3385,
-    "retained_failure_inputs": 3392,
-    "union_failures": 3606
+    "completed_at": "2026-12-25T11:20:28+00:00",
+    "tested": 4049,
+    "exact": 504,
+    "failures": 3545,
+    "retained_failure_inputs": 3606,
+    "union_failures": 3815
   },
   "curated": {
     "source": "policy.json",
@@ -151,6 +152,33 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "8-BIT": {
+      "translation": "8比特",
+      "representative_tid": "TID_ARCADE",
+      "sources": [
+        "csv_logic/characters"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "8-BIT CLASSIC": {
+      "translation": "经典8比特",
+      "representative_tid": "TID_8BIT_CLASSIC_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "8-BIT'S BLING BUFFIE": {
+      "translation": "8比特闪闪挂饰",
+      "representative_tid": "TID_8BIT_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "8-BIT'S GADGET BUFFIE": {
       "translation": "8比特妙具增益挂饰",
       "representative_tid": "TID_BUDDY_ARCADE_GADGETS_UNLOCK",
@@ -174,6 +202,15 @@
       "representative_tid": "TID_BUDDY_ARCADE_STARPOWERS_UNLOCK",
       "sources": [
         "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "80'S DUSTIN NITA": {
+      "translation": "80年代达斯汀妮塔",
+      "representative_tid": "TID_STRANGE_OVERCHARGE_NITA_CHROMA1_SKIN",
+      "sources": [
+        "csv_logic/skins"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -538,9 +575,28 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "AMBER": {
+      "translation": "琥珀",
+      "representative_tid": "TID_FIRE_DUDE",
+      "sources": [
+        "csv_logic/cards",
+        "csv_logic/characters"
+      ],
+      "active_references": 2,
+      "disabled_references": 0
+    },
     "AMBER DE LA VEGA": {
       "translation": "蒙面琥珀",
       "representative_tid": "TID_AMBER_DE_LA_VEGA_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "AMBER'S BLING BUFFIE": {
+      "translation": "琥珀闪闪挂饰",
+      "representative_tid": "TID_AMBER_BUDDY_BLING_SKIN",
       "sources": [
         "csv_logic/skins"
       ],
@@ -687,6 +743,51 @@
       "representative_tid": "TID_TILE_BATTLEPASSPLUS_SEASON33",
       "sources": [
         "csv_logic/player_titles"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "ANNIVERSARY 2018": {
+      "translation": "2018周年庆",
+      "representative_tid": "TID_SKIN_INFO_CAMPAIGN_BRAWLIDAYS_2018",
+      "sources": [
+        "csv_logic/skin_campaigns"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "ANNIVERSARY 2019": {
+      "translation": "2019周年庆",
+      "representative_tid": "TID_SKIN_INFO_CAMPAIGN_ANNIVERSARY_2019",
+      "sources": [
+        "csv_logic/skin_campaigns"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "ANNIVERSARY 2020": {
+      "translation": "2020周年庆",
+      "representative_tid": "TID_SKIN_INFO_CAMPAIGN_ANNIVERSARY_2020",
+      "sources": [
+        "csv_logic/skin_campaigns"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "ANNIVERSARY 2021": {
+      "translation": "2021周年庆",
+      "representative_tid": "TID_SKIN_INFO_CAMPAIGN_ANNIVERSARY_2021",
+      "sources": [
+        "csv_logic/skin_campaigns"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "ANNIVERSARY 2022": {
+      "translation": "2022周年庆",
+      "representative_tid": "TID_SKIN_INFO_CAMPAIGN_ANNIVERSARY_2022",
+      "sources": [
+        "csv_logic/skin_campaigns"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -993,6 +1094,15 @@
       "representative_tid": "TID_GIGI_CHROMA1_SKIN",
       "sources": [
         "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "AVALANCHE": {
+      "translation": "大雪崩",
+      "representative_tid": "TID_ACCESSORY_ICEDUDE_AREA_FREEZE",
+      "sources": [
+        "csv_logic/cards"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -1519,6 +1629,42 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "BERRY'S BLING BUFFIE": {
+      "translation": "拜瑞闪闪挂饰",
+      "representative_tid": "TID_BERRY_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "BERRY'S GADGET BUFFIE": {
+      "translation": "拜瑞妙具增益挂饰",
+      "representative_tid": "TID_BUDDY_BERRY_GADGETS_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "BERRY'S HYPER BUFFIE": {
+      "translation": "拜瑞极充增益挂饰",
+      "representative_tid": "TID_BUDDY_BERRY_OVERCHARGE_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "BERRY'S STAR BUFFIE": {
+      "translation": "拜瑞星徽增益挂饰",
+      "representative_tid": "TID_BUDDY_BERRY_STARPOWERS_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "BERSERKER": {
       "translation": "狂牛暴怒",
       "representative_tid": "TID_SPEC_ABI_BERSERKER",
@@ -1540,6 +1686,15 @@
     "BIBI RJ": {
       "translation": "RJ比比",
       "representative_tid": "TID_BT21_BIBI_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "BIBI'S BLING BUFFIE": {
+      "translation": "比比闪闪挂饰",
+      "representative_tid": "TID_BIBI_BUDDY_BLING_SKIN",
       "sources": [
         "csv_logic/skins"
       ],
@@ -1754,6 +1909,24 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "BLACK HOLE BIBI": {
+      "translation": "宇宙黑洞比比",
+      "representative_tid": "TID_BIBI_PROPASS_PROGRESSION_SKIN_10",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "BLACK MARKET BARLEY": {
+      "translation": "阴暗交易巴利",
+      "representative_tid": "TID_MIAMI_VICE_BARLEY_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "BLACK PORTAL": {
       "translation": "暗影分身",
       "representative_tid": "TID_SPEC_ABI_BLACK_HOLE_MONSTER",
@@ -1822,15 +1995,6 @@
       "representative_tid": "TID_BLING",
       "sources": [
         "csv_logic/resources"
-      ],
-      "active_references": 1,
-      "disabled_references": 0
-    },
-    "BLIZZARD": {
-      "translation": "暴雪呼啸",
-      "representative_tid": "TID_BLOWER_OVERCHARGE",
-      "sources": [
-        "csv_logic/cards"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -1919,6 +2083,15 @@
     "BO PEEP BIBI": {
       "translation": "牧羊女宝贝比比",
       "representative_tid": "TID_BASEBALL_BO_PEEP_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "BO'S BLING BUFFIE": {
+      "translation": "阿渤闪闪挂饰",
+      "representative_tid": "TID_BO_BUDDY_BLING_SKIN",
       "sources": [
         "csv_logic/skins"
       ],
@@ -2105,6 +2278,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Born Slippy": {
+      "translation": "天生丝滑",
+      "representative_tid": "TID_SUPER_HOCKEY_1",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "BOSS BROCK": {
       "translation": "大佬布洛克",
       "representative_tid": "TID_BROCK_STEAMPUNK_SKIN",
@@ -2130,6 +2312,15 @@
         "csv_logic/bosses"
       ],
       "active_references": 1,
+      "disabled_references": 0
+    },
+    "BOSS FIGHT": {
+      "translation": "首领之战",
+      "representative_tid": "TID_GAME_MODE_10",
+      "sources": [
+        "csv_logic/game_mode_variations"
+      ],
+      "active_references": 2,
       "disabled_references": 0
     },
     "Boss of Bosses": {
@@ -2260,7 +2451,7 @@
     },
     "BRAIN FREEZE": {
       "translation": "零度沙冰",
-      "representative_tid": "TID_ICE_DUDE_WEAPON",
+      "representative_tid": "TID_ICEDUDE_WEAPON",
       "sources": [
         "csv_logic/cards"
       ],
@@ -2330,6 +2521,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Brawl Clutch": {
+      "translation": "乱斗绝杀",
+      "representative_tid": "TID_SEARCH_AND_DESTROY_2",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "BRAWL HOCKEY": {
       "translation": "乱斗冰球",
       "representative_tid": "TID_GAME_MODE_45",
@@ -2389,6 +2589,33 @@
       "representative_tid": "TID_SKIN_INFO_SUPERHEROES",
       "sources": [
         "csv_logic/skin_campaigns"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "BRAWL VIBES BULL": {
+      "translation": "风云人物公牛",
+      "representative_tid": "TID_MIAMI_VICE_BULL_CHROMA_1_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "BRAWL VICE": {
+      "translation": "乱斗恶汉",
+      "representative_tid": "TID_SKIN_INFO_MIAMI",
+      "sources": [
+        "csv_logic/skin_campaigns"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "BRAWL VICE BULL": {
+      "translation": "乱斗恶汉公牛",
+      "representative_tid": "TID_MIAMI_VICE_BULL_SKIN",
+      "sources": [
+        "csv_logic/skins"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -2629,6 +2856,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Brawley Cup": {
+      "translation": "冰上巨星",
+      "representative_tid": "TID_SUPER_HOCKEY_4",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "BRAWLIDAYS": {
       "translation": "乱斗圣诞节",
       "representative_tid": "TID_CATALOG_NAME_BRAWLIDAYS",
@@ -2637,6 +2873,24 @@
         "csv_logic/skin_campaigns"
       ],
       "active_references": 2,
+      "disabled_references": 0
+    },
+    "Brawlidays Miracle": {
+      "translation": "奇妙冬夜",
+      "representative_tid": "TID_SEARCH_AND_DESTROY_5",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "BRAWLIDAYS PAM": {
+      "translation": "乱斗圣诞节帕姆",
+      "representative_tid": "TID_XMAS_PAM_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
       "disabled_references": 0
     },
     "BRAWLIDAYS PINS": {
@@ -2783,6 +3037,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "BROCK'S BLING BUFFIE": {
+      "translation": "布洛克闪闪挂饰",
+      "representative_tid": "TID_BROCK_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "BROCK'S HYPER BUFFIE": {
       "translation": "布洛克极充增益挂饰",
       "representative_tid": "TID_BUDDY_ROCKETGIRL_OVERCHARGE_UNLOCK",
@@ -2808,6 +3071,36 @@
         "csv_logic/locations"
       ],
       "active_references": 1,
+      "disabled_references": 0
+    },
+    "BRONZE I": {
+      "translation": "青铜I",
+      "representative_tid": "TID_CLUB_LEAGUE_BRONZE_I",
+      "sources": [
+        "csv_logic/alliance_league_ranks",
+        "csv_logic/ranked_ranks"
+      ],
+      "active_references": 2,
+      "disabled_references": 0
+    },
+    "BRONZE II": {
+      "translation": "青铜II",
+      "representative_tid": "TID_CLUB_LEAGUE_BRONZE_II",
+      "sources": [
+        "csv_logic/alliance_league_ranks",
+        "csv_logic/ranked_ranks"
+      ],
+      "active_references": 2,
+      "disabled_references": 0
+    },
+    "BRONZE III": {
+      "translation": "青铜III",
+      "representative_tid": "TID_CLUB_LEAGUE_BRONZE_III",
+      "sources": [
+        "csv_logic/alliance_league_ranks",
+        "csv_logic/ranked_ranks"
+      ],
+      "active_references": 2,
       "disabled_references": 0
     },
     "BROTHER BO": {
@@ -2954,6 +3247,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "BUG SWARM": {
+      "translation": "群虫出动",
+      "representative_tid": "TID_STACKER_OVERCHARGE",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "Buggin' Out": {
       "translation": "阴暗爬行中",
       "representative_tid": "TID_TITLE_PRESTIGE_STACKER",
@@ -2966,6 +3268,15 @@
     "BULL MANG": {
       "translation": "MANG公牛",
       "representative_tid": "TID_BT21_BULL_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "BULL'S BLING BUFFIE": {
+      "translation": "公牛闪闪挂饰",
+      "representative_tid": "TID_BULL_BUDDY_BLING_SKIN",
       "sources": [
         "csv_logic/skins"
       ],
@@ -3244,7 +3555,7 @@
     },
     "CAN-DO": {
       "translation": "小心地滑",
-      "representative_tid": "TID_ICE_DUDE_ULTI",
+      "representative_tid": "TID_ICEDUDE_ULTI",
       "sources": [
         "csv_logic/cards"
       ],
@@ -3676,6 +3987,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Checkmate": {
+      "translation": "运筹帷幄",
+      "representative_tid": "TID_TITLE_MASTERY_TRACKER",
+      "sources": [
+        "csv_logic/player_titles"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "CHEERLEADER ROSA": {
       "translation": "拉拉队长罗莎",
       "representative_tid": "TID_ROSA_CHEERLEADER_SKIN",
@@ -3699,6 +4019,42 @@
       "representative_tid": "TID_TITLE_MASTERY_DIGGER",
       "sources": [
         "csv_logic/player_titles"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "CHESTER'S BLING BUFFIE": {
+      "translation": "切斯特闪闪挂饰",
+      "representative_tid": "TID_CHESTER_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "CHESTER'S GADGET BUFFIE": {
+      "translation": "切斯特妙具增益挂饰",
+      "representative_tid": "TID_BUDDY_CHESTER_GADGETS_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "CHESTER'S HYPER BUFFIE": {
+      "translation": "切斯特极充增益挂饰",
+      "representative_tid": "TID_BUDDY_CHESTER_OVERCHARGE_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "CHESTER'S STAR BUFFIE": {
+      "translation": "切斯特星徽增益挂饰",
+      "representative_tid": "TID_BUDDY_CHESTER_STARPOWERS_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -3802,6 +4158,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "CHUCK'S BLING BUFFIE": {
+      "translation": "查克闪闪挂饰",
+      "representative_tid": "TID_CHUCK_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "CHUCK'S GADGET BUFFIE": {
       "translation": "查克妙具增益挂饰",
       "representative_tid": "TID_BUDDY_CHUCK_GADGETS_UNLOCK",
@@ -3861,6 +4226,33 @@
       "representative_tid": "TID_SPEC_ABI_SPOT",
       "sources": [
         "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "CITY DAYS EMZ": {
+      "translation": "都市白昼艾魅",
+      "representative_tid": "TID_MIAMI_VICE_EMZ_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "CITY NIGHTS EMZ": {
+      "translation": "都市黑夜艾魅",
+      "representative_tid": "TID_MIAMI_VICE_EMZ_CHROMA_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "CITY STREETS BULL": {
+      "translation": "都市街头公牛",
+      "representative_tid": "TID_MIAMI_VICE_BULL_CHROMA_2_SKIN",
+      "sources": [
+        "csv_logic/skins"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -3964,6 +4356,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "CLOCK MANAGEMENT": {
+      "translation": "用时掌控",
+      "representative_tid": "TID_TRACKER_SP_1",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "CLOCKWORK CLARINET": {
       "translation": "发条竖笛",
       "representative_tid": "TID_SB_MARKSMAN_1",
@@ -4032,6 +4433,15 @@
       "representative_tid": "TID_CANNON_GIRL_SMALL_ULTI",
       "sources": [
         "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "COACH MIKE": {
+      "translation": "教练麦克",
+      "representative_tid": "TID_COACH_MIKE_SKIN",
+      "sources": [
+        "csv_logic/skins"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -4126,20 +4536,20 @@
       "active_references": 1,
       "disabled_references": 0
     },
-    "Cold Snap": {
-      "translation": "强劲寒流",
-      "representative_tid": "TID_AIRHOCKEY_5V5_4",
-      "sources": [
-        "csv_logic/locations"
-      ],
-      "active_references": 1,
-      "disabled_references": 0
-    },
     "COLD-BLOODED": {
       "translation": "冷血寻踪",
       "representative_tid": "TID_STALKER_GADGET_2",
       "sources": [
         "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "COLETTE'S BLING BUFFIE": {
+      "translation": "科莱特闪闪挂饰",
+      "representative_tid": "TID_COLETTE_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -4252,6 +4662,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "COLT'S BLING BUFFIE": {
+      "translation": "柯尔特闪闪挂饰",
+      "representative_tid": "TID_COLT_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "COLT'S GADGET BUFFIE": {
       "translation": "柯尔特妙具增益挂饰",
       "representative_tid": "TID_BUDDY_GUNSLINGER_GADGETS_UNLOCK",
@@ -4298,7 +4717,7 @@
       "disabled_references": 0
     },
     "COMBOSHROOMS": {
-      "translation": "好事多\\q蘑\\q",
+      "translation": "好事多“蘑”",
       "representative_tid": "TID_SPEC_ABI_DUELIST_1",
       "sources": [
         "csv_logic/cards"
@@ -4585,6 +5004,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "COSMIC CAPTURE": {
+      "translation": "星体引力",
+      "representative_tid": "TID_ATTRACTOR_OVERCHARGE",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "COUNT PENGULA": {
       "translation": "伯爵P先生",
       "representative_tid": "TID_COUNT_PENGULA_MRP_SKIN",
@@ -4603,6 +5031,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "COUNTERLIGHT": {
+      "translation": "亮灯行动",
+      "representative_tid": "TID_GAME_MODE_85",
+      "sources": [
+        "csv_logic/game_mode_variations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "Crab Claws": {
       "translation": "螃蟹大‌螯",
       "representative_tid": "TID_KNOCKOUT_662",
@@ -4617,6 +5054,15 @@
       "representative_tid": "TID_UNO_8",
       "sources": [
         "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "CRAZY RACCOON MAX": {
+      "translation": "Crazy Raccoon麦克斯",
+      "representative_tid": "TID_MAX_WORLD_FINALS_CHROMA_SKIN",
+      "sources": [
+        "csv_logic/skins"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -4688,6 +5134,15 @@
     "CRIME LORD STU": {
       "translation": "幕后黑手斯图",
       "representative_tid": "TID_STEAMPUNK_PURPLE_STU_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "CRIME PAYS POCO": {
+      "translation": "生财有道波克",
+      "representative_tid": "TID_MIAMI_VICE_POCO_SKIN",
       "sources": [
         "csv_logic/skins"
       ],
@@ -4775,6 +5230,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "CROW'S BLING BUFFIE": {
+      "translation": "黑鸦闪闪挂饰",
+      "representative_tid": "TID_CROW_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "CROW'S GADGET BUFFIE": {
       "translation": "黑鸦妙具增益挂饰",
       "representative_tid": "TID_BUDDY_CROW_GADGETS_UNLOCK",
@@ -4811,15 +5275,6 @@
       "active_references": 2,
       "disabled_references": 0
     },
-    "CROWD CONTROL": {
-      "translation": "火力压制",
-      "representative_tid": "TID_MECHA_DUDE_BIG_WEAPON",
-      "sources": [
-        "csv_logic/cards"
-      ],
-      "active_references": 1,
-      "disabled_references": 0
-    },
     "CROWD-PLEASER": {
       "translation": "万人迷",
       "representative_tid": "TID_ALTERNATOR_OVERCHARGE",
@@ -4852,15 +5307,6 @@
       "representative_tid": "TID_DODGEBALL_2V2_4",
       "sources": [
         "csv_logic/locations"
-      ],
-      "active_references": 1,
-      "disabled_references": 0
-    },
-    "CRYO SYRUP": {
-      "translation": "清凉冰饮",
-      "representative_tid": "TID_ACCESSORY_ICE_DUDE_AREA_FREEZE",
-      "sources": [
-        "csv_logic/cards"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -5091,6 +5537,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Damage / Heal": {
+      "translation": "伤害 / 恢复",
+      "representative_tid": "TID_STAT_DAMAGE_OR_HEAL",
+      "sources": [
+        "csv_client/skill_info_stats"
+      ],
+      "active_references": 2,
+      "disabled_references": 0
+    },
     "DAMAGE BOOSTER": {
       "translation": "伤害放大器",
       "representative_tid": "TID_ARCADE_ULTI",
@@ -5123,6 +5578,15 @@
       "representative_tid": "TID_MECHAVAN_3",
       "sources": [
         "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "Damage reduction": {
+      "translation": "伤害降低",
+      "representative_tid": "TID_HERO_INFO_DAMAGE_REDUCTION",
+      "sources": [
+        "csv_client/skill_info_stats"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -5289,6 +5753,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "DARK MECHA MORTIS": {
+      "translation": "暗黑机甲莫提斯",
+      "representative_tid": "TID_DARK_MECHA_MORTIS_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "DARK SANDS": {
       "translation": "沙之暗潮",
       "representative_tid": "TID_SKIN_INFO_DARKSANDS",
@@ -5350,6 +5823,15 @@
         "csv_logic/skins"
       ],
       "active_references": 2,
+      "disabled_references": 0
+    },
+    "de_brawl2": {
+      "translation": "炽热斗城2",
+      "representative_tid": "TID_SEARCH_AND_DESTROY_1",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
       "disabled_references": 0
     },
     "DEAD BOX": {
@@ -5445,6 +5927,15 @@
     "DEKU: FANG": {
       "translation": "笨久：阿方",
       "representative_tid": "TID_MHA_DEKU_FANG_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "DELIVERY ELF JESSIE": {
+      "translation": "快递精灵杰西",
+      "representative_tid": "TID_XMAS_JESSIE_SKIN",
       "sources": [
         "csv_logic/skins"
       ],
@@ -5884,7 +6375,7 @@
         "csv_logic/cards"
       ],
       "active_references": 1,
-      "disabled_references": 0
+      "disabled_references": 1
     },
     "Double Decker": {
       "translation": "双层甲板",
@@ -5898,6 +6389,24 @@
     "DOUBLE DEUCE": {
       "translation": "双管双枪",
       "representative_tid": "TID_BARREL_BOT_WEAPON",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "DOUBLE JUMPERS": {
+      "translation": "双蛙齐跃",
+      "representative_tid": "TID_FROG_WIZARD_GADGET_1",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "DOUBLE OR NOTHING": {
+      "translation": "险中求胜",
+      "representative_tid": "TID_CARD_DEALER_SP_2",
       "sources": [
         "csv_logic/cards"
       ],
@@ -6138,6 +6647,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "DRAW TWO": {
+      "translation": "回旋双牌",
+      "representative_tid": "TID_CARD_DEALER_WEAPON",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "DREAD KNIGHT DRACO": {
       "translation": "惊魂骑士德拉科",
       "representative_tid": "TID_DRAGON_RIDER_DREAD_KNIGHT_SKIN",
@@ -6192,11 +6710,29 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "DRUM ROLL": {
+      "translation": "全能挑战赛",
+      "representative_tid": "TID_GAME_MODE_39",
+      "sources": [
+        "csv_logic/game_mode_variations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "DRUM SOLO": {
       "translation": "密集鼓点",
       "representative_tid": "TID_MORNINGSTAR_OVERCHARGE",
       "sources": [
         "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "Dry Run": {
+      "translation": "实战演练",
+      "representative_tid": "TID_KNOCKOUT_702",
+      "sources": [
+        "csv_logic/locations"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -6291,6 +6827,24 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "DYNA-JUMP": {
+      "translation": "爆破跳跃",
+      "representative_tid": "TID_SPEC_ABI_PUSHBACK_SELF",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "DYNAMIKE": {
+      "translation": "爆破麦克",
+      "representative_tid": "TID_TNT_DUDE",
+      "sources": [
+        "csv_logic/characters"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "DYNASTY DOUG": {
       "translation": "王朝法老道格",
       "representative_tid": "TID_SANDS_OF_TIME_DOUG_SKIN",
@@ -6372,6 +6926,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "EDGAR'S BLING BUFFIE": {
+      "translation": "艾德加闪闪挂饰",
+      "representative_tid": "TID_EDGAR_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "EDGAR'S GADGET BUFFIE": {
       "translation": "艾德加妙具增益挂饰",
       "representative_tid": "TID_BUDDY_ENRAGER_GADGETS_UNLOCK",
@@ -6445,7 +7008,7 @@
       "disabled_references": 0
     },
     "EGGSPLOSION TICK": {
-      "translation": "大炸\\q蛋\\q迪克",
+      "translation": "大炸“蛋”迪克",
       "representative_tid": "TID_EGG_XPLOSIVE_TICK_SKIN",
       "sources": [
         "csv_logic/skins"
@@ -6588,6 +7151,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "EL PRIMO'S BLING BUFFIE": {
+      "translation": "艾尔·普里莫闪闪挂饰",
+      "representative_tid": "TID_EL_PRIMO_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "EL PRIMO'S GADGET BUFFIE": {
       "translation": "艾尔·普里莫妙具增益挂饰",
       "representative_tid": "TID_BUDDY_LUCHADOR_GADGETS_UNLOCK",
@@ -6714,6 +7286,15 @@
       "active_references": 2,
       "disabled_references": 0
     },
+    "ELF SQUEAK": {
+      "translation": "精灵史魁克",
+      "representative_tid": "TID_XMAS_SQUEAK_CHROMA_2_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "ELIMINATION": {
       "translation": "硬核模式",
       "representative_tid": "TID_EVENT_MODIFIER_67",
@@ -6768,6 +7349,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "EMZ'S BLING BUFFIE": {
+      "translation": "艾魅闪闪挂饰",
+      "representative_tid": "TID_EMZ_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "EMZ'S GADGET BUFFIE": {
       "translation": "艾魅妙具增益挂饰",
       "representative_tid": "TID_BUDDY_MUMMY_GADGETS_UNLOCK",
@@ -6807,6 +7397,15 @@
     "ENCORE": {
       "translation": "活力安可",
       "representative_tid": "TID_DEAD_MARIACHI_ULTI",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "ENDGAME": {
+      "translation": "残局决战",
+      "representative_tid": "TID_TRACKER_ULTI",
       "sources": [
         "csv_logic/cards"
       ],
@@ -7047,6 +7646,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "EXTENDED MIX": {
+      "translation": "加长混音",
+      "representative_tid": "TID_AXE_JUGGLER_SP_2",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "EXTRA BALL": {
       "translation": "加一个球",
       "representative_tid": "TID_EVENT_MODIFIER_24",
@@ -7131,6 +7739,15 @@
     "Extreme Nonchalance": {
       "translation": "漠不关心",
       "representative_tid": "TID_GEMGRAB_6202",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "Eye of the Beholder": {
+      "translation": "情有独钟",
+      "representative_tid": "TID_WANTED_702",
       "sources": [
         "csv_logic/locations"
       ],
@@ -7471,7 +8088,7 @@
       "disabled_references": 0
     },
     "FINGER PISTOL": {
-      "translation": "逼真\\q手\\q枪",
+      "translation": "逼真“手”枪",
       "representative_tid": "TID_DOORMAN_WEAPON",
       "sources": [
         "csv_logic/cards"
@@ -7529,6 +8146,15 @@
       "representative_tid": "TID_FIREFLY_RICO_SKIN",
       "sources": [
         "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "Fires Across": {
+      "translation": "交叉火力",
+      "representative_tid": "TID_BANKHEIST_702",
+      "sources": [
+        "csv_logic/locations"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -7848,6 +8474,24 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Framework": {
+      "translation": "网格结构",
+      "representative_tid": "TID_HOTZONE_701",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "FRANK": {
+      "translation": "弗兰肯",
+      "representative_tid": "TID_HAMMER_DUDE",
+      "sources": [
+        "csv_logic/characters"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "FRANK BYRON": {
       "translation": "弗兰克拜伦",
       "representative_tid": "TID_FRANK_BYRON_SKIN",
@@ -7855,6 +8499,15 @@
         "csv_logic/skins"
       ],
       "active_references": 2,
+      "disabled_references": 0
+    },
+    "FRANK'S BLING BUFFIE": {
+      "translation": "弗兰肯闪闪挂饰",
+      "representative_tid": "TID_FRANK_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
       "disabled_references": 0
     },
     "FRANK'S GADGET BUFFIE": {
@@ -7983,6 +8636,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Frog Damage": {
+      "translation": "雷电蛙伤害",
+      "representative_tid": "TID_FROG_WIZARD_ATTACK_LANDING_DAMAGE_LABEL",
+      "sources": [
+        "csv_client/skill_info_stats"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "FROM THE KAWAII SIDE": {
       "translation": "萌物缠身",
       "representative_tid": "TID_SUPERNOVA_VOODOO_ULTI",
@@ -8001,6 +8663,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Front Tackle": {
+      "translation": "正面抢断",
+      "representative_tid": "TID_BALL_703",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "FROST QUEEN AMBER": {
       "translation": "冰霜女皇琥珀",
       "representative_tid": "TID_FROST_QUEEN_AMBER_SKIN",
@@ -8015,6 +8686,15 @@
       "representative_tid": "TID_AIRHOCKEY_5V5_3",
       "sources": [
         "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "FROSTY SQUEAK": {
+      "translation": "冰霜史魁克",
+      "representative_tid": "TID_XMAS_SQUEAK_CHROMA_1_SKIN",
+      "sources": [
+        "csv_logic/skins"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -8109,6 +8789,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "FUTURE DUSTIN NITA": {
+      "translation": "未来达斯汀妮塔",
+      "representative_tid": "TID_STRANGE_OVERCHARGE_NITA_CHROMA2_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "G-FORCE JANET": {
       "translation": "疾速珍妮特",
       "representative_tid": "TID_TOPGUN_JANET_SKIN",
@@ -8159,6 +8848,51 @@
       "representative_tid": "TID_BLOWER",
       "sources": [
         "csv_logic/characters"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "GALE'S BLING BUFFIE": {
+      "translation": "格尔闪闪挂饰",
+      "representative_tid": "TID_GALE_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "GALE'S GADGET BUFFIE": {
+      "translation": "格尔妙具增益挂饰",
+      "representative_tid": "TID_BUDDY_GALE_GADGETS_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "GALE'S HYPER BUFFIE": {
+      "translation": "格尔极充增益挂饰",
+      "representative_tid": "TID_BUDDY_GALE_OVERCHARGE_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "GALE'S STAR BUFFIE": {
+      "translation": "格尔星徽增益挂饰",
+      "representative_tid": "TID_BUDDY_GALE_STARPOWERS_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "GAME HATING POCO": {
+      "translation": "游戏公敌波克",
+      "representative_tid": "TID_MIAMI_VICE_POCO_CHROMA_2_SKIN",
+      "sources": [
+        "csv_logic/skins"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -8425,6 +9159,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "GINGERBREAD STARR NOVA": {
+      "translation": "姜饼丝塔诺娃",
+      "representative_tid": "TID_XMAS_STARR_NOVA_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "Gladiator": {
       "translation": "八角笼里见！",
       "representative_tid": "TID_TITLE_PRESTIGE_GLADIATOR",
@@ -8506,6 +9249,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "GOBSTOPPER": {
+      "translation": "噎人硬糖",
+      "representative_tid": "TID_SPEC_ABI_BEAMER_2",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "Godlike": {
       "translation": "出神入化",
       "representative_tid": "TID_TILE_BATTLEPASSPLUS_SEASON25",
@@ -8534,7 +9286,7 @@
       "disabled_references": 0
     },
     "Going Bananas": {
-      "translation": "\\q蕉\\q躁不安",
+      "translation": "“蕉”躁不安",
       "representative_tid": "TID_TITLE_PRESTIGE_MIKO",
       "sources": [
         "csv_logic/player_titles"
@@ -8787,6 +9539,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Grandmaster": {
+      "translation": "特级大师",
+      "representative_tid": "TID_TITLE_PRESTIGE_TRACKER",
+      "sources": [
+        "csv_logic/player_titles"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "GRASPING ROOTS": {
       "translation": "根深蒂固",
       "representative_tid": "TID_ROSA_OVERCHARGE",
@@ -8907,6 +9668,15 @@
     "GRIDIRON OTIS": {
       "translation": "四分卫奥蒂斯",
       "representative_tid": "TID_BRAWL_STRIKERS_OTIS_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "GRIFF'S BLING BUFFIE": {
+      "translation": "格里夫闪闪挂饰",
+      "representative_tid": "TID_GRIFF_BUDDY_BLING_SKIN",
       "sources": [
         "csv_logic/skins"
       ],
@@ -9129,6 +9899,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "GUS' BLING BUFFIE": {
+      "translation": "格斯闪闪挂饰",
+      "representative_tid": "TID_GUS_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "GUS' GADGET BUFFIE": {
       "translation": "格斯妙具增益挂饰",
       "representative_tid": "TID_BUDDY_SOUL_COLLECTOR_GADGETS_UNLOCK",
@@ -9262,15 +10041,6 @@
         "csv_logic/skins"
       ],
       "active_references": 2,
-      "disabled_references": 0
-    },
-    "HARD CANDY": {
-      "translation": "坚固糖衣",
-      "representative_tid": "TID_SPEC_ABI_BEAMER_2",
-      "sources": [
-        "csv_logic/cards"
-      ],
-      "active_references": 1,
       "disabled_references": 0
     },
     "Hard Rock Mine": {
@@ -9520,15 +10290,6 @@
     "HEALTH BONANZA": {
       "translation": "生命源泉",
       "representative_tid": "TID_SPEC_ABI_SOUL_COLLECTOR_1",
-      "sources": [
-        "csv_logic/cards"
-      ],
-      "active_references": 1,
-      "disabled_references": 0
-    },
-    "HEALTHY ADDITIVES": {
-      "translation": "安全添加剂",
-      "representative_tid": "TID_PAINTER_GADGET_2",
       "sources": [
         "csv_logic/cards"
       ],
@@ -9931,6 +10692,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "HOME RUN": {
+      "translation": "本垒打",
+      "representative_tid": "TID_SPEC_ABI_SPED_FULL_AMMO",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "HOMEMADE RECIPE": {
       "translation": "制导装置",
       "representative_tid": "TID_ACCESSORY_SNIPER_SEEKER",
@@ -10120,6 +10890,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Human Nature": {
+      "translation": "人之常情",
+      "representative_tid": "TID_BALL_701",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "HUNTER-GATHERER ALLI": {
       "translation": "游猎者鳄梨",
       "representative_tid": "TID_HUNTER_GATHER_ALLI_SKIN",
@@ -10275,7 +11054,7 @@
     },
     "HYPOTHERMIA": {
       "translation": "透骨冰霜",
-      "representative_tid": "TID_SPEC_ABI_ICE_DUDE_2",
+      "representative_tid": "TID_SPEC_ABI_ICEDUDE_2",
       "sources": [
         "csv_logic/cards"
       ],
@@ -10302,7 +11081,7 @@
     },
     "ICE BLOCK": {
       "translation": "护身坚冰",
-      "representative_tid": "TID_ACCESSORY_ICE_DUDE_GADGET",
+      "representative_tid": "TID_ACCESSORY_ICEDUDE_GADGET",
       "sources": [
         "csv_logic/cards"
       ],
@@ -10750,20 +11529,20 @@
       "active_references": 1,
       "disabled_references": 0
     },
-    "JACK IN THE BOX": {
-      "translation": "神秘玩偶匣",
-      "representative_tid": "TID_JESTER_ULTI",
-      "sources": [
-        "csv_logic/cards"
-      ],
-      "active_references": 1,
-      "disabled_references": 0
-    },
     "Jack of all Trades": {
       "translation": "万事通",
       "representative_tid": "TID_TITLE_MASTERY_CHESTER",
       "sources": [
         "csv_logic/player_titles"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "JACK-IN-THE-BOX": {
+      "translation": "神秘玩偶匣",
+      "representative_tid": "TID_JESTER_ULTI",
+      "sources": [
+        "csv_logic/cards"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -10876,11 +11655,29 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "JESTER'S PRIVILEGE": {
+      "translation": "好戏加码",
+      "representative_tid": "TID_SPEC_ABI_JESTER_2",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "JET SKI JACKY": {
       "translation": "水上摩托雅琪",
       "representative_tid": "TID_JETSKI_JACKY_SKIN",
       "sources": [
         "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "Jingle Brawl the Way": {
+      "translation": "乱斗驼铃",
+      "representative_tid": "TID_SEARCH_AND_DESTROY_3",
+      "sources": [
+        "csv_logic/locations"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -10915,6 +11712,15 @@
     "JOLLY GHOST SHADE": {
       "translation": "乐声惊魂谢德",
       "representative_tid": "TID_BRAWLOWEEN_SHADE_CHROMA_2_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "JOLLY JANET": {
+      "translation": "欢乐珍妮特",
+      "representative_tid": "TID_JOLLY_JANET_SKIN",
       "sources": [
         "csv_logic/skins"
       ],
@@ -11671,6 +12477,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "LEECH LANDING": {
+      "translation": "越跳越强",
+      "representative_tid": "TID_FROG_WIZARD_SP_1",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "Legend": {
       "translation": "我是传奇",
       "representative_tid": "TID_TITLE_BATTLEPASSPLUS_SEASON40",
@@ -11687,6 +12502,36 @@
         "csv_logic/random_reward_containers"
       ],
       "active_references": 1,
+      "disabled_references": 0
+    },
+    "LEGENDARY I": {
+      "translation": "传奇I",
+      "representative_tid": "TID_CLUB_LEAGUE_LEGENDARY_I",
+      "sources": [
+        "csv_logic/alliance_league_ranks",
+        "csv_logic/ranked_ranks"
+      ],
+      "active_references": 2,
+      "disabled_references": 0
+    },
+    "LEGENDARY II": {
+      "translation": "传奇II",
+      "representative_tid": "TID_CLUB_LEAGUE_LEGENDARY_II",
+      "sources": [
+        "csv_logic/alliance_league_ranks",
+        "csv_logic/ranked_ranks"
+      ],
+      "active_references": 2,
+      "disabled_references": 0
+    },
+    "LEGENDARY III": {
+      "translation": "传奇III",
+      "representative_tid": "TID_CLUB_LEAGUE_LEGENDARY_III",
+      "sources": [
+        "csv_logic/alliance_league_ranks",
+        "csv_logic/ranked_ranks"
+      ],
+      "active_references": 2,
       "disabled_references": 0
     },
     "LEGENDARY PINS": {
@@ -11769,6 +12614,15 @@
         "csv_logic/skins"
       ],
       "active_references": 2,
+      "disabled_references": 0
+    },
+    "LEON'S BLING BUFFIE": {
+      "translation": "里昂闪闪挂饰",
+      "representative_tid": "TID_LEON_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
       "disabled_references": 0
     },
     "LEON'S GADGET BUFFIE": {
@@ -12179,9 +13033,45 @@
     },
     "LOU": {
       "translation": "小罗",
-      "representative_tid": "TID_ICE_DUDE",
+      "representative_tid": "TID_ICEDUDE",
       "sources": [
         "csv_logic/characters"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "LOU'S BLING BUFFIE": {
+      "translation": "小罗闪闪挂饰",
+      "representative_tid": "TID_LOU_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "LOU'S GADGET BUFFIE": {
+      "translation": "小罗妙具增益挂饰",
+      "representative_tid": "TID_BUDDY_LOU_GADGETS_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "LOU'S HYPER BUFFIE": {
+      "translation": "小罗极充增益挂饰",
+      "representative_tid": "TID_BUDDY_LOU_OVERCHARGE_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "LOU'S STAR BUFFIE": {
+      "translation": "小罗星徽增益挂饰",
+      "representative_tid": "TID_BUDDY_LOU_STARPOWERS_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -12236,6 +13126,15 @@
       "representative_tid": "TID_MORNINGSTAR",
       "sources": [
         "csv_logic/characters"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "LUMINOUS BIBI": {
+      "translation": "流光溢彩比比",
+      "representative_tid": "TID_BIBI_PROPASS_PROGRESSION_SKIN_11",
+      "sources": [
+        "csv_logic/skins"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -12529,15 +13428,6 @@
       "active_references": 1,
       "disabled_references": 0
     },
-    "MAKING A MESS": {
-      "translation": "捣乱美味",
-      "representative_tid": "TID_PAINTER_SP_2",
-      "sources": [
-        "csv_logic/cards"
-      ],
-      "active_references": 1,
-      "disabled_references": 0
-    },
     "MAKING BISCUITS": {
       "translation": "猫爪在上",
       "representative_tid": "TID_ATTACHER_OVERCHARGE",
@@ -12610,6 +13500,42 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "MANDY'S BLING BUFFIE": {
+      "translation": "曼迪闪闪挂饰",
+      "representative_tid": "TID_MANDY_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "MANDY'S GADGET BUFFIE": {
+      "translation": "曼迪妙具增益挂饰",
+      "representative_tid": "TID_BUDDY_MANDY_GADGETS_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "MANDY'S HYPER BUFFIE": {
+      "translation": "曼迪极充增益挂饰",
+      "representative_tid": "TID_BUDDY_MANDY_OVERCHARGE_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "MANDY'S STAR BUFFIE": {
+      "translation": "曼迪星徽增益挂饰",
+      "representative_tid": "TID_BUDDY_MANDY_STARPOWERS_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "MANGA KENJI": {
       "translation": "漫画健次",
       "representative_tid": "TID_KENJI_ONI_SKIN_MANGA_RANKED",
@@ -12669,6 +13595,15 @@
       "representative_tid": "TID_MARIPOSA_PIPER_SKIN",
       "sources": [
         "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "MARKED FOR GREATNESS": {
+      "translation": "谋定后动",
+      "representative_tid": "TID_TRACKER_WEAPON",
+      "sources": [
+        "csv_logic/cards"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -12894,6 +13829,15 @@
       "representative_tid": "TID_SKIN_INFO_MAXFORCE",
       "sources": [
         "csv_logic/skin_campaigns"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "MAX'S BLING BUFFIE": {
+      "translation": "麦克斯闪闪挂饰",
+      "representative_tid": "TID_MAX_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -13141,6 +14085,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "MEG'S BLING BUFFIE": {
+      "translation": "梅格闪闪挂饰",
+      "representative_tid": "TID_MEG_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "MEG'S GADGET BUFFIE": {
       "translation": "梅格妙具增益挂饰",
       "representative_tid": "TID_BUDDY_MECHADUDE_GADGETS_UNLOCK",
@@ -13186,11 +14139,11 @@
       "active_references": 1,
       "disabled_references": 0
     },
-    "MEGA BOSS DUO": {
-      "translation": "超级首领多儿",
-      "representative_tid": "TID_MEGA_DUO",
+    "MEGA BOSS": {
+      "translation": "超级首领",
+      "representative_tid": "TID_MEGA_BOSS_TITLE_GENERAL",
       "sources": [
-        "csv_logic/locations"
+        "csv_logic/bosses"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -13202,14 +14155,14 @@
         "csv_logic/game_mode_variations",
         "csv_logic/locations"
       ],
-      "active_references": 2,
-      "disabled_references": 0
+      "active_references": 1,
+      "disabled_references": 1
     },
-    "MEGA BOSS DUO (5 player)": {
-      "translation": "5人超级首领多儿",
-      "representative_tid": "TID_MEGA_DUO_5P",
+    "MEGA BOX DARRYL": {
+      "translation": "超级宝箱达里尔",
+      "representative_tid": "TID_MB_DARRYL_SKIN",
       "sources": [
-        "csv_logic/locations"
+        "csv_logic/skins"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -13237,6 +14190,15 @@
       "representative_tid": "TID_CYBERNOODLES_MEG_CHROMA_1_SKIN",
       "sources": [
         "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "MEGA DUO SHOWDOWN": {
+      "translation": "超级双人荒野决斗",
+      "representative_tid": "TID_GAME_MODE_86",
+      "sources": [
+        "csv_logic/game_mode_variations"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -13300,6 +14262,15 @@
       "representative_tid": "TID_CLUB_PIGGY_BANK_EVENT_NAME",
       "sources": [
         "csv_logic/club_piggy_types"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "MEGA SHOWDOWN": {
+      "translation": "超级荒野决斗",
+      "representative_tid": "TID_GAME_MODE_75",
+      "sources": [
+        "csv_logic/game_mode_variations"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -13853,6 +14824,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "MORTIS' BLING BUFFIE": {
+      "translation": "莫提斯闪闪挂饰",
+      "representative_tid": "TID_MORTIS_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "MORTIS' GADGET BUFFIE": {
       "translation": "莫提斯妙具增益挂饰",
       "representative_tid": "TID_BUDDY_UNDERTAKER_GADGETS_UNLOCK",
@@ -13981,9 +14961,45 @@
     },
     "MR. P": {
       "translation": "P先生",
-      "representative_tid": "TID_SPAWNER_DUDE",
+      "representative_tid": "TID_SPAWNERDUDE",
       "sources": [
         "csv_logic/characters"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "MR. P'S BLING BUFFIE": {
+      "translation": "P先生闪闪挂饰",
+      "representative_tid": "TID_MRP_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "MR. P'S GADGET BUFFIE": {
+      "translation": "P先生妙具增益挂饰",
+      "representative_tid": "TID_BUDDY_MRP_GADGETS_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "MR. P'S HYPER BUFFIE": {
+      "translation": "P先生极充增益挂饰",
+      "representative_tid": "TID_BUDDY_MRP_OVERCHARGE_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "MR. P'S STAR BUFFIE": {
+      "translation": "P先生星徽增益挂饰",
+      "representative_tid": "TID_BUDDY_MRP_STARPOWERS_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -14478,6 +15494,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "NITA'S BLING BUFFIE": {
+      "translation": "妮塔闪闪挂饰",
+      "representative_tid": "TID_NITA_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "NITA'S GADGET BUFFIE": {
       "translation": "妮塔妙具增益挂饰",
       "representative_tid": "TID_BUDDY_SHAMAN_GADGETS_UNLOCK",
@@ -14499,6 +15524,15 @@
     "NITA'S STAR BUFFIE": {
       "translation": "妮塔星徽增益挂饰",
       "representative_tid": "TID_BUDDY_SHAMAN_STARPOWERS_UNLOCK",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "NITRO BOOST": {
+      "translation": "氮气加速",
+      "representative_tid": "TID_ROLLER_ULTI",
       "sources": [
         "csv_logic/cards"
       ],
@@ -14595,6 +15629,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "NORTH WIND WALL": {
+      "translation": "呼啸北风",
+      "representative_tid": "TID_ACCESSORY_BLOWER_TRAMPOLINE",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "NORTHERN SAGA": {
       "translation": "北境传奇",
       "representative_tid": "TID_SKIN_INFO_NORSEGODS",
@@ -14609,6 +15652,15 @@
       "representative_tid": "TID_HUNTERSURVIVOR_6",
       "sources": [
         "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "NOVA BIBI": {
+      "translation": "超新星比比",
+      "representative_tid": "TID_BIBI_PROPASS_PROGRESSION_SKIN_9",
+      "sources": [
+        "csv_logic/skins"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -14823,6 +15875,15 @@
     "On a Roll": {
       "translation": "连续成功",
       "representative_tid": "TID_GEMGRAB_6101",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "On the Lookout": {
+      "translation": "严阵以待",
+      "representative_tid": "TID_BANKHEIST_703",
       "sources": [
         "csv_logic/locations"
       ],
@@ -15243,6 +16304,24 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Passing Through": {
+      "translation": "穿行而过",
+      "representative_tid": "TID_BALL_702",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "Patchwork Peril": {
+      "translation": "拼接险境",
+      "representative_tid": "TID_LARGE_SHOWDOWN_1",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "Patience is the key": {
       "translation": "关键要耐心",
       "representative_tid": "TID_TITLE_PRESTIGE_BO",
@@ -15576,6 +16655,15 @@
       "active_references": 1,
       "disabled_references": 1
     },
+    "Pincer Movement": {
+      "translation": "两面夹击",
+      "representative_tid": "TID_KNOCKOUT_703",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "PINEAPPLE": {
       "translation": "菠萝屋",
       "representative_tid": "TID_SB_ARTILLERY_3",
@@ -15675,6 +16763,24 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "PIZZA OVEN ASH": {
+      "translation": "披萨烤炉阿拾",
+      "representative_tid": "TID_BRICK_OVEN_ASH_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "PIÑATA ASH": {
+      "translation": "皮纳塔阿拾",
+      "representative_tid": "TID_PINATA_ASH_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 2,
+      "disabled_references": 0
+    },
     "PLAGUE DOCTOR CROW": {
       "translation": "瘟疫医生黑鸦",
       "representative_tid": "TID_DOCTOR_CROW_SKIN",
@@ -15726,6 +16832,15 @@
       "representative_tid": "TID_SPEC_ABI_HEAL_FOREST",
       "sources": [
         "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "PLAYER HATING POCO": {
+      "translation": "玩家公敌波克",
+      "representative_tid": "TID_MIAMI_VICE_POCO_CHROMA_1_SKIN",
+      "sources": [
+        "csv_logic/skins"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -15841,6 +16956,15 @@
     "POCO STARR": {
       "translation": "星妙波克",
       "representative_tid": "TID_POCO_STARR_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "POCO'S BLING BUFFIE": {
+      "translation": "波克闪闪挂饰",
+      "representative_tid": "TID_POCO_BUDDY_BLING_SKIN",
       "sources": [
         "csv_logic/skins"
       ],
@@ -16047,7 +17171,7 @@
     },
     "PORTER REINFORCEMENTS": {
       "translation": "贴身助手",
-      "representative_tid": "TID_ACCESSORY_SPAWNER_DUDE_EXTRA_PORTER",
+      "representative_tid": "TID_ACCESSORY_SPAWNERDUDE_EXTRA_PORTER",
       "sources": [
         "csv_logic/cards"
       ],
@@ -16225,6 +17349,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "PRANKSTER'S SURPRISE": {
+      "translation": "整蛊礼物",
+      "representative_tid": "TID_ACCESSORY_JESTER_GADGET_1",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "PRECESSION": {
       "translation": "旋进加速",
       "representative_tid": "TID_ATTRACTOR_SP_1",
@@ -16302,6 +17435,15 @@
       "representative_tid": "TID_BACK_TO_SCHOOL_NANI_SKIN",
       "sources": [
         "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "Printstream": {
+      "translation": "印刷洪流",
+      "representative_tid": "TID_BANKHEIST_701",
+      "sources": [
+        "csv_logic/locations"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -16432,6 +17574,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Puck City": {
+      "translation": "冰球城",
+      "representative_tid": "TID_SUPER_HOCKEY_3",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "PULSE MODULATOR": {
       "translation": "脉冲调谐器",
       "representative_tid": "TID_ACCESSORY_TOWER_BURST_HEAL",
@@ -16487,7 +17638,7 @@
       "disabled_references": 0
     },
     "Purrfect": {
-      "translation": "\\q喵\\q不可言",
+      "translation": "“喵”不可言",
       "representative_tid": "TID_TITLE_PRESTIGE_KIT",
       "sources": [
         "csv_logic/player_titles"
@@ -16549,6 +17700,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Quadrant Clash": {
+      "translation": "四区交锋",
+      "representative_tid": "TID_LARGE_SHOWDOWN_3",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "Quantum Kitchen": {
       "translation": "量子后厨",
       "representative_tid": "TID_COOP_COOKING_1",
@@ -16581,6 +17741,15 @@
       "representative_tid": "TID_BACK_TO_SCHOOL_NANI_CHROMA_2_SKIN",
       "sources": [
         "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "QUEEN'S GAMBIT": {
+      "translation": "后翼弃兵",
+      "representative_tid": "TID_TRACKER_GADGET_1",
+      "sources": [
+        "csv_logic/cards"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -16707,6 +17876,15 @@
       "representative_tid": "TID_BSWF22_TARA_SKIN",
       "sources": [
         "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "RAGING BLIZZARD": {
+      "translation": "暴雪呼啸",
+      "representative_tid": "TID_BLOWER_OVERCHARGE",
+      "sources": [
+        "csv_logic/cards"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -16909,6 +18087,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Ravenous Rapids": {
+      "translation": "狂暴急流",
+      "representative_tid": "TID_GEMGRAB_703",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "Reach for the Stars": {
       "translation": "手可摘星",
       "representative_tid": "TID_HOTZONE_681",
@@ -17090,7 +18277,7 @@
       "disabled_references": 0
     },
     "REINBEAR NITA": {
-      "translation": "驯\\q鹿\\q妮塔",
+      "translation": "驯“鹿”妮塔",
       "representative_tid": "TID_NITA_XMAS_CHROMA_SKIN",
       "sources": [
         "csv_logic/skins"
@@ -17224,6 +18411,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "RETRO KIT": {
+      "translation": "复古凯特",
+      "representative_tid": "TID_MAKE_KIT_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "RETRO NANI": {
       "translation": "复古纳妮",
       "representative_tid": "TID_RETRO_NANI_SKIN",
@@ -17314,6 +18510,24 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "REY": {
+      "translation": "雷伊",
+      "representative_tid": "TID_TRACKER",
+      "sources": [
+        "csv_logic/characters"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "REY LOPEZ": {
+      "translation": "经典开局",
+      "representative_tid": "TID_TRACKER_GADGET_2",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "Rice Field": {
       "translation": "稻田激战",
       "representative_tid": "TID_SHOWDOWN_683",
@@ -17328,6 +18542,15 @@
       "representative_tid": "TID_TRICKSHOT_DUDE",
       "sources": [
         "csv_logic/characters"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "RICO'S BLING BUFFIE": {
+      "translation": "瑞科闪闪挂饰",
+      "representative_tid": "TID_RICO_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -17602,6 +18825,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "RONIN RUFFS": {
+      "translation": "浪人拉夫",
+      "representative_tid": "TID_RONIN_RUFFS_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "Rooftop Runners": {
       "translation": "屋顶穿梭",
       "representative_tid": "TID_BALL_602",
@@ -17638,6 +18870,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Roundabout Rumble": {
+      "translation": "环岛混战",
+      "representative_tid": "TID_LARGE_SHOWDOWN_2",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "ROUNDHOUSE KICK": {
       "translation": "威震八方",
       "representative_tid": "TID_ACCESSORY_KICKER_DUDE_SWEEP",
@@ -17650,6 +18891,15 @@
     "ROYAL AGENT COLT": {
       "translation": "暗行御史柯尔特",
       "representative_tid": "TID_SKIN_LUNAR_COLT",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "ROYAL NUTCRACKER DRACO": {
+      "translation": "皇室胡桃夹子德拉科",
+      "representative_tid": "TID_XMAS_DRACO_CHROMA_1_SKIN",
       "sources": [
         "csv_logic/skins"
       ],
@@ -17683,6 +18933,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "RUBY": {
+      "translation": "露比",
+      "representative_tid": "TID_CARD_DEALER",
+      "sources": [
+        "csv_logic/characters"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "RUBY PRINCE SPROUT": {
       "translation": "红宝石王子芽芽",
       "representative_tid": "TID_RUBY_PRINCE_SPROUT_SKIN",
@@ -17694,7 +18953,7 @@
     },
     "RUDE LOU": {
       "translation": "莽撞小罗",
-      "representative_tid": "TID_RUDE_ICE_DUDE_SKIN",
+      "representative_tid": "TID_RUDE_ICEDUDE_SKIN",
       "sources": [
         "csv_logic/skins"
       ],
@@ -17719,6 +18978,15 @@
       "active_references": 2,
       "disabled_references": 0
     },
+    "RUFFS": {
+      "translation": "拉夫",
+      "representative_tid": "TID_RUFFS",
+      "sources": [
+        "csv_logic/characters"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "RUFFS CHIMMY": {
       "translation": "CHIMMY拉夫",
       "representative_tid": "TID_BT21_RUFFS_SKIN",
@@ -17726,6 +18994,15 @@
         "csv_logic/skins"
       ],
       "active_references": 1,
+      "disabled_references": 0
+    },
+    "RUI SHOU NITA": {
+      "translation": "瑞兽妮塔",
+      "representative_tid": "TID_RUI_SHOU_NITA_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 2,
       "disabled_references": 0
     },
     "RULE BENDING": {
@@ -18034,6 +19311,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "SANTA SQUEAK": {
+      "translation": "圣诞老人史魁克",
+      "representative_tid": "TID_XMAS_SQUEAK_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "SANTA STU": {
       "translation": "圣诞老人斯图",
       "representative_tid": "TID_SANTA_STU_SKIN",
@@ -18124,6 +19410,33 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "SCHOOLGIRL BIBI": {
+      "translation": "青春校园比比",
+      "representative_tid": "TID_BIBI_PROPASS_PROGRESSION_SKIN_1",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "SCHOOLGIRL BIBI II": {
+      "translation": "青春校园比比II",
+      "representative_tid": "TID_BIBI_PROPASS_PROGRESSION_SKIN_2",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "SCHOOLGIRL BIBI III": {
+      "translation": "青春校园比比III",
+      "representative_tid": "TID_BIBI_PROPASS_PROGRESSION_SKIN_3",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "SCI-FI ROSA": {
       "translation": "太空科幻罗莎",
       "representative_tid": "TID_WINDSTOCK_ROSA_CHROMA_2_SKIN",
@@ -18141,6 +19454,15 @@
       ],
       "active_references": 1,
       "disabled_references": 0
+    },
+    "Scorched Stone": {
+      "translation": "焦黑大地",
+      "representative_tid": "TID_BATTLE_ROYALE_2",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 1
     },
     "SCORCHIN' SIPHON": {
       "translation": "焦油虹吸",
@@ -18232,6 +19554,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Search & Destroy": {
+      "translation": "察打一体",
+      "representative_tid": "TID_SEARCH_AND_DESTROY_4",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "Search and Destroy": {
       "translation": "搜寻毁灭",
       "representative_tid": "TID_TAGTEAM_6202",
@@ -18275,6 +19606,15 @@
         "csv_logic/skins"
       ],
       "active_references": 2,
+      "disabled_references": 0
+    },
+    "Sectioned": {
+      "translation": "划定区域",
+      "representative_tid": "TID_HOTZONE_702",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
       "disabled_references": 0
     },
     "See You Later": {
@@ -18395,6 +19735,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "SHADE'S BLING BUFFIE": {
+      "translation": "谢德闪闪挂饰",
+      "representative_tid": "TID_SHADE_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "SHADE'S GADGET BUFFIE": {
       "translation": "谢德妙具增益挂饰",
       "representative_tid": "TID_BUDDY_GHOST_GADGETS_UNLOCK",
@@ -18418,6 +19767,24 @@
       "representative_tid": "TID_BUDDY_GHOST_STARPOWERS_UNLOCK",
       "sources": [
         "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "Shadow Damage": {
+      "translation": "魔影伤害",
+      "representative_tid": "TID_SHADOWDEMON_PET_DAMAGE",
+      "sources": [
+        "csv_client/skill_info_stats"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "Shadow Health": {
+      "translation": "魔影生命值",
+      "representative_tid": "TID_SHADOWDEMON_PET_HEALTH",
+      "sources": [
+        "csv_client/skill_info_stats"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -18519,6 +19886,15 @@
         "csv_logic/skins"
       ],
       "active_references": 2,
+      "disabled_references": 0
+    },
+    "SHELLY'S BLING BUFFIE": {
+      "translation": "雪莉闪闪挂饰",
+      "representative_tid": "TID_SHELLY_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
       "disabled_references": 0
     },
     "SHELLY'S GADGET BUFFIE": {
@@ -18701,6 +20077,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "SHUFFLE AND CUT": {
+      "translation": "洗牌切牌",
+      "representative_tid": "TID_CARD_DEALER_GADGET_1",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "SHUKUTEKI TARA": {
       "translation": "邪影塔拉",
       "representative_tid": "TID_TARA_WIP_CHUKEI_SKIN",
@@ -18726,7 +20111,7 @@
         "csv_logic/locations"
       ],
       "active_references": 1,
-      "disabled_references": 0
+      "disabled_references": 1
     },
     "SICK BEATS": {
       "translation": "我行我素",
@@ -19244,15 +20629,6 @@
       "active_references": 1,
       "disabled_references": 0
     },
-    "SNEAK PEEK": {
-      "translation": "先睹为快",
-      "representative_tid": "TID_SPEC_ABI_JESTER_2",
-      "sources": [
-        "csv_logic/cards"
-      ],
-      "active_references": 1,
-      "disabled_references": 0
-    },
     "Sneaker Artist": {
       "translation": "球鞋爱好者",
       "representative_tid": "TID_TITLE_MASTERY_FANG",
@@ -19269,7 +20645,7 @@
         "csv_logic/locations"
       ],
       "active_references": 1,
-      "disabled_references": 0
+      "disabled_references": 1
     },
     "SNEAKY SNEAKERS": {
       "translation": "隐秘跑鞋",
@@ -19283,6 +20659,15 @@
     "SNOW GLOBE NANI": {
       "translation": "水晶球纳妮",
       "representative_tid": "TID_XMAS_NANI_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "SNOWBALL BOLT": {
+      "translation": "雪球博尔特",
+      "representative_tid": "TID_XMAS_BOLT_SKIN",
       "sources": [
         "csv_logic/skins"
       ],
@@ -19361,6 +20746,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "SOOTHING SHOCK": {
+      "translation": "治愈电流",
+      "representative_tid": "TID_FROG_WIZARD_GADGET_2",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "SOUL COLLECTOR": {
       "translation": "夺魂之战",
       "representative_tid": "TID_GAME_MODE_40",
@@ -19375,6 +20769,15 @@
       "representative_tid": "TID_LEAPER_OVERCHARGE",
       "sources": [
         "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "Sound Waves": {
+      "translation": "超强音浪",
+      "representative_tid": "TID_KNOCKOUT_701",
+      "sources": [
+        "csv_logic/locations"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -19524,15 +20927,6 @@
       "active_references": 1,
       "disabled_references": 0
     },
-    "SPICY DICE": {
-      "translation": "骰子游戏",
-      "representative_tid": "TID_ACCESSORY_JESTER_GADGET_1",
-      "sources": [
-        "csv_logic/cards"
-      ],
-      "active_references": 1,
-      "disabled_references": 0
-    },
     "SPICY MIKE": {
       "translation": "劲辣麦克",
       "representative_tid": "TID_DYNAMIKE_CHEF_SKIN",
@@ -19547,6 +20941,15 @@
       "representative_tid": "TID_COCOONER_GADGET_1",
       "sources": [
         "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "SPIKE'S BLING BUFFIE": {
+      "translation": "斯派克闪闪挂饰",
+      "representative_tid": "TID_SPIKE_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -19758,11 +21161,11 @@
       "active_references": 1,
       "disabled_references": 0
     },
-    "SPRING EJECTOR": {
-      "translation": "便携弹簧板",
-      "representative_tid": "TID_ACCESSORY_BLOWER_TRAMPOLINE",
+    "SPRAYS": {
+      "translation": "喷漆",
+      "representative_tid": "TID_CATALOG_COLLECTION_SPRAYS",
       "sources": [
-        "csv_logic/cards"
+        "csv_logic/catalog_collections"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -19839,9 +21242,9 @@
       "active_references": 1,
       "disabled_references": 0
     },
-    "STAGE 5": {
-      "translation": "超能升阶",
-      "representative_tid": "TID_POWER_LEVELER_OVERCHARGE",
+    "STACK THE DECK": {
+      "translation": "暗中调牌",
+      "representative_tid": "TID_CARD_DEALER_GADGET_2",
       "sources": [
         "csv_logic/cards"
       ],
@@ -19916,6 +21319,15 @@
       "representative_tid": "TID_ACH_EARN_MANY_STAR_PLAYER_3_TITLE",
       "sources": [
         "csv_logic/records"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "Star Points": {
+      "translation": "星光点数",
+      "representative_tid": "TID_LEGENDARY_TROPHIES",
+      "sources": [
+        "csv_logic/resources"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -20093,6 +21505,51 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "STARR PATROL BIBI": {
+      "translation": "星妙战士比比",
+      "representative_tid": "TID_BIBI_PROPASS_PROGRESSION_SKIN_4",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "STARR PATROL BIBI II": {
+      "translation": "星妙战士比比II",
+      "representative_tid": "TID_BIBI_PROPASS_PROGRESSION_SKIN_5",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "STARR PATROL BIBI III": {
+      "translation": "星妙战士比比III",
+      "representative_tid": "TID_BIBI_PROPASS_PROGRESSION_SKIN_6",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "STARR PATROL BIBI IV": {
+      "translation": "星妙战士比比IV",
+      "representative_tid": "TID_BIBI_PROPASS_PROGRESSION_SKIN_7",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "STARR PATROL BIBI V": {
+      "translation": "星妙战士比比V",
+      "representative_tid": "TID_BIBI_PROPASS_PROGRESSION_SKIN_8",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "STARR PATROL JUJU": {
       "translation": "星妙战士珠珠",
       "representative_tid": "TID_STARR_GIRLS_JUJU_SKIN",
@@ -20201,6 +21658,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "STEAMBOAT PENNY": {
+      "translation": "蒸汽船潘妮",
+      "representative_tid": "TID_TOONS_PENNY_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "STEAMPUNK GALE": {
       "translation": "蒸汽朋克格尔",
       "representative_tid": "TID_STEAMPUNK_GALE_SKIN",
@@ -20291,6 +21757,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "STICKY TOPPINGS": {
+      "translation": "天然增稠剂",
+      "representative_tid": "TID_PAINTER_SP_2",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "STINGING FLIGHT": {
       "translation": "叮人飞虫",
       "representative_tid": "TID_INSECTMAN_GADGET_1",
@@ -20307,7 +21782,7 @@
         "csv_logic/locations"
       ],
       "active_references": 1,
-      "disabled_references": 0
+      "disabled_references": 1
     },
     "STOMPER": {
       "translation": "践踏重靴",
@@ -20408,6 +21883,16 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Striker": {
+      "translation": "射门者",
+      "representative_tid": "TID_RANKED_SUGGESTION_ROLE_BRAWLBALL",
+      "sources": [
+        "csv_client/ranked_role_suggestions",
+        "csv_logic/game_mode_variations"
+      ],
+      "active_references": 2,
+      "disabled_references": 0
+    },
     "STRIKER CARL": {
       "translation": "锋线卡尔",
       "representative_tid": "TID_BRAWL_STRIKERS_CARL_CHROMA_1_SKIN",
@@ -20449,6 +21934,24 @@
       "representative_tid": "TID_SAMURAI_SP_1",
       "sources": [
         "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "Stun duration max": {
+      "translation": "击晕效果最长持续时间",
+      "representative_tid": "TID_HERO_INFO_STUN_DURATION_MAX",
+      "sources": [
+        "csv_client/skill_info_stats"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "Stun duration min": {
+      "translation": "击晕效果最短持续时间",
+      "representative_tid": "TID_HERO_INFO_STUN_DURATION_MIN",
+      "sources": [
+        "csv_client/skill_info_stats"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -20508,9 +22011,28 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "SUBWAY SURFERS": {
+      "translation": "地铁跑酷",
+      "representative_tid": "TID_COLLAB_10",
+      "sources": [
+        "csv_logic/collabs",
+        "csv_logic/skin_campaigns"
+      ],
+      "active_references": 2,
+      "disabled_references": 0
+    },
     "Subway Turfers": {
       "translation": "地铁滑板",
       "representative_tid": "TID_BANKHEIST_6101",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "Sudden Movements": {
+      "translation": "突然行动",
+      "representative_tid": "TID_WANTED_703",
       "sources": [
         "csv_logic/locations"
       ],
@@ -20607,6 +22129,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Sunken Harbor": {
+      "translation": "沉没港湾",
+      "representative_tid": "TID_HOTZONE_703",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "Sunny Soccer": {
       "translation": "阳光球场",
       "representative_tid": "TID_BALL_23",
@@ -20693,6 +22224,15 @@
       "representative_tid": "TID_SUPER_FAN_EMZ_SKIN",
       "sources": [
         "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "SUPER HOCKEY": {
+      "translation": "超级冰球",
+      "representative_tid": "TID_GAME_MODE_79",
+      "sources": [
+        "csv_logic/game_mode_variations"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -20823,6 +22363,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Super Rink": {
+      "translation": "超级冰球场",
+      "representative_tid": "TID_SUPER_HOCKEY_2",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "SUPER SHELL": {
       "translation": "超级霰弹",
       "representative_tid": "TID_MEGA_BLASH_ULTI",
@@ -20909,15 +22458,6 @@
       "representative_tid": "TID_SHOP_SCMAKE_SKINS",
       "sources": [
         "csv_logic/seasonal_skin_sections"
-      ],
-      "active_references": 1,
-      "disabled_references": 0
-    },
-    "SUPERCOOL": {
-      "translation": "寒气弥漫",
-      "representative_tid": "TID_SPEC_ABI_ICE_DUDE_1",
-      "sources": [
-        "csv_logic/cards"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -21030,6 +22570,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "SURGE'S BLING BUFFIE": {
+      "translation": "瑟奇闪闪挂饰",
+      "representative_tid": "TID_SURGE_BUDDY_BLING_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "SURGE'S GADGET BUFFIE": {
       "translation": "瑟奇妙具增益挂饰",
       "representative_tid": "TID_BUDDY_POWER_LEVELER_GADGETS_UNLOCK",
@@ -21096,6 +22645,15 @@
     "SWAMP SNACKING": {
       "translation": "沼泽盛宴",
       "representative_tid": "TID_STALKER_OVERCHARGE",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "SWAMP STOMPS": {
+      "translation": "导电泥潭",
+      "representative_tid": "TID_FROG_WIZARD_SP_2",
       "sources": [
         "csv_logic/cards"
       ],
@@ -21778,6 +23336,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "The house always wins": {
+      "translation": "立于不败之地",
+      "representative_tid": "TID_TITLE_MASTERY_DEALER",
+      "sources": [
+        "csv_logic/player_titles"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "The Hurricane": {
       "translation": "以舞会友",
       "representative_tid": "TID_TITLE_MASTERY_DANCER",
@@ -22158,6 +23725,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "THUNDER FROGS": {
+      "translation": "雷电蛙",
+      "representative_tid": "TID_FROG_WIZARD",
+      "sources": [
+        "csv_logic/characters"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "THUNDERSTRUCK": {
       "translation": "浑身酥麻",
       "representative_tid": "TID_FURY_SP_1",
@@ -22392,6 +23968,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Toadally Awesome": {
+      "translation": "“蛙”，真厉害！",
+      "representative_tid": "TID_TITLE_PRESTIGE_FROG_WIZARD",
+      "sources": [
+        "csv_logic/player_titles"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "TOKEN RUN": {
       "translation": "跑得快",
       "representative_tid": "TID_GAME_MODE_55",
@@ -22537,7 +24122,7 @@
       "disabled_references": 0
     },
     "Toxic": {
-      "translation": "\\q毒菇\\q求败",
+      "translation": "“毒菇”求败",
       "representative_tid": "TID_TITLE_MASTERY_CORDELIUS",
       "sources": [
         "csv_logic/player_titles"
@@ -22577,15 +24162,6 @@
       "representative_tid": "TID_ACCESSORY_WALLY_REPOSITION",
       "sources": [
         "csv_logic/cards"
-      ],
-      "active_references": 1,
-      "disabled_references": 0
-    },
-    "TRASH GOBLIN DARRYL": {
-      "translation": "垃圾桶精\\q达里尔",
-      "representative_tid": "TID_BACK_TO_SCHOOL_DARRYL_SHOP",
-      "sources": [
-        "csv_logic/skins"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -22680,6 +24256,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "Triangle Side Damage": {
+      "translation": "三角边缘伤害",
+      "representative_tid": "TID_FROG_WIZARD_ATTACK_TRIANGLE_EDGE_DAMAGE_LABEL",
+      "sources": [
+        "csv_client/skill_info_stats"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "TRICK OR TREAT LEON": {
       "translation": "捣蛋里昂",
       "representative_tid": "TID_BRAWLOWEEN_LEON_SKIN",
@@ -22770,11 +24355,29 @@
       "active_references": 1,
       "disabled_references": 1
     },
-    "Triple Threat": {
-      "translation": "三重危机",
-      "representative_tid": "TID_MOBA_691",
+    "TRIPLE FUSION": {
+      "translation": "三重聚变",
+      "representative_tid": "TID_EVENT_MODIFIER_69",
       "sources": [
-        "csv_logic/locations"
+        "csv_logic/event_modifiers"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "TRIPLE TAROT": {
+      "translation": "三重塔罗",
+      "representative_tid": "TID_BLACK_HOLE_WEAPON",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "TRIPLE THE TRICKS": {
+      "translation": "三重好戏",
+      "representative_tid": "TID_FROG_WIZARD_OVERCHARGE",
+      "sources": [
+        "csv_logic/cards"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -23088,6 +24691,15 @@
     "TRUE GOLD CORDELIUS": {
       "translation": "辉金科迪琉斯",
       "representative_tid": "TID_TRUE_GOLD_CORDELIUS_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "TRUE GOLD COSMO": {
+      "translation": "辉金科斯莫",
+      "representative_tid": "TID_TRUE_GOLD_COSMO_SKIN",
       "sources": [
         "csv_logic/skins"
       ],
@@ -23796,6 +25408,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "TRUE GOLD VINCE": {
+      "translation": "辉金文斯",
+      "representative_tid": "TID_TRUE_GOLD_VINCE_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "TRUE GOLD WARDROBE I": {
       "translation": "辉金收藏家I",
       "representative_tid": "TID_ACH_OWN_TRUE_GOLD_SKINS_1_TITLE",
@@ -24096,6 +25717,15 @@
     "TRUE SILVER CORDELIUS": {
       "translation": "铂银科迪琉斯",
       "representative_tid": "TID_TRUE_SILVER_CORDELIUS_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "TRUE SILVER COSMO": {
+      "translation": "铂银科斯莫",
+      "representative_tid": "TID_TRUE_SILVER_COSMO_SKIN",
       "sources": [
         "csv_logic/skins"
       ],
@@ -24804,6 +26434,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "TRUE SILVER VINCE": {
+      "translation": "铂银文斯",
+      "representative_tid": "TID_TRUE_SILVER_VINCE_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "TRUE SILVER WARDROBE I": {
       "translation": "铂银收藏家I",
       "representative_tid": "TID_ACH_OWN_TRUE_SILVER_SKINS_1_TITLE",
@@ -25079,6 +26718,15 @@
       "representative_tid": "TID_COOP_COOKING_3",
       "sources": [
         "csv_logic/locations"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "Undercover": {
+      "translation": "卧底探员",
+      "representative_tid": "TID_TITLE_BATTLEPASSPLUS_SEASON56",
+      "sources": [
+        "csv_logic/player_titles"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -25461,6 +27109,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "VIRUS CHARLIE": {
+      "translation": "病毒查莉",
+      "representative_tid": "TID_VIRUS_CHARLIE_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 2,
+      "disabled_references": 0
+    },
     "VISION": {
       "translation": "洞察",
       "representative_tid": "TID_GEAR_VISION_TITLE",
@@ -25795,6 +27452,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "WENDY": {
+      "translation": "温蒂",
+      "representative_tid": "TID_FUTURE_GIRL",
+      "sources": [
+        "csv_logic/characters"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "WHALE WATCH NITA": {
       "translation": "蓝鲸妮塔",
       "representative_tid": "TID_WHALEWATCH_NITA_SKIN",
@@ -25989,6 +27655,15 @@
       "representative_tid": "TID_ACH_JAE_HEAL_HP_IN_ONE_MATCH_TITLE_SHOWDOWN",
       "sources": [
         "csv_logic/records"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
+    "WINNING POSITION": {
+      "translation": "胜券在握",
+      "representative_tid": "TID_TRACKER_OVERCHARGE",
+      "sources": [
+        "csv_logic/cards"
       ],
       "active_references": 1,
       "disabled_references": 0
@@ -26191,6 +27866,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "WORLD FINALS CLANCY": {
+      "translation": "全球总决赛克兰西",
+      "representative_tid": "TID_MAKE_CLANCY_WF_SKIN",
+      "sources": [
+        "csv_logic/skins"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "WORLD FINALS LEON": {
       "translation": "全球总决赛里昂",
       "representative_tid": "TID_LEON_WORLD_FINALS_SKIN",
@@ -26371,6 +28055,15 @@
       "active_references": 1,
       "disabled_references": 0
     },
+    "ZERO DRAG": {
+      "translation": "零阻力",
+      "representative_tid": "TID_SPEC_ABI_ROLLER_1",
+      "sources": [
+        "csv_logic/cards"
+      ],
+      "active_references": 1,
+      "disabled_references": 0
+    },
     "ZEUS BROCK": {
       "translation": "众神之王布洛克",
       "representative_tid": "TID_ZEUS_BROCK_SKIN",
@@ -26536,7 +28229,7 @@
       "disabled_references": 1
     },
     "ANTPOCALYPSE NOW": {
-      "translation": "末日\\q蚁\\q至",
+      "translation": "末日“蚁”至",
       "representative_tid": "TID_ACH_TRUNK_AFFECT_BRAWLERS_WITH_ANTS_AT_ONCE_TITLE",
       "sources": [
         "csv_logic/records"
@@ -26545,7 +28238,7 @@
       "disabled_references": 1
     },
     "ANTPOCALYPSE NOW - SHOWDOWN": {
-      "translation": "末日\\q蚁\\q至 - 荒野决斗",
+      "translation": "末日“蚁”至 - 荒野决斗",
       "representative_tid": "TID_ACH_TRUNK_AFFECT_BRAWLERS_WITH_ANTS_AT_ONCE_TITLE_SHOWDOWN",
       "sources": [
         "csv_logic/records"
@@ -26904,6 +28597,15 @@
       "active_references": 0,
       "disabled_references": 1
     },
+    "Bouncing Diner": {
+      "translation": "弹跳餐厅",
+      "representative_tid": "TID_GOLDRUSH_23",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 0,
+      "disabled_references": 1
+    },
     "Boxed In": {
       "translation": "发挥受限",
       "representative_tid": "TID_SHOWDOWN_441",
@@ -27033,6 +28735,15 @@
     "Burning Sands": {
       "translation": "炙热沙滩",
       "representative_tid": "TID_WANTED_17",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 0,
+      "disabled_references": 1
+    },
+    "Bush League": {
+      "translation": "草丛联盟",
+      "representative_tid": "TID_SURVIVAL_DR_702",
       "sources": [
         "csv_logic/locations"
       ],
@@ -27930,15 +29641,6 @@
       "active_references": 0,
       "disabled_references": 1
     },
-    "DRUM ROLL": {
-      "translation": "全能挑战赛",
-      "representative_tid": "TID_GAME_MODE_39",
-      "sources": [
-        "csv_logic/game_mode_variations"
-      ],
-      "active_references": 0,
-      "disabled_references": 1
-    },
     "Duality": {
       "translation": "二元战场",
       "representative_tid": "TID_GEMGRAB_442",
@@ -28740,6 +30442,15 @@
       "active_references": 0,
       "disabled_references": 1
     },
+    "High Noon": {
+      "translation": "午时已到",
+      "representative_tid": "TID_SURVIVAL_DR_701",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 0,
+      "disabled_references": 1
+    },
     "Highly Trafficated": {
       "translation": "拥挤地带",
       "representative_tid": "TID_PAYLOAD_20",
@@ -29379,6 +31090,24 @@
       "active_references": 0,
       "disabled_references": 1
     },
+    "MEGA BOSS DUO": {
+      "translation": "超级首领多儿",
+      "representative_tid": "TID_MEGA_DUO",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 0,
+      "disabled_references": 1
+    },
+    "MEGA BOSS DUO (5 player)": {
+      "translation": "5人超级首领多儿",
+      "representative_tid": "TID_MEGA_DUO_5P",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 0,
+      "disabled_references": 1
+    },
     "Merch Fort": {
       "translation": "商城要塞",
       "representative_tid": "TID_GOLDRUSH_4",
@@ -29400,6 +31129,15 @@
     "Middle Ground": {
       "translation": "中间地带",
       "representative_tid": "TID_KNOCKOUT_02",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 0,
+      "disabled_references": 1
+    },
+    "Midlands": {
+      "translation": "中部地区",
+      "representative_tid": "TID_PAYLOAD_16",
       "sources": [
         "csv_logic/locations"
       ],
@@ -29472,6 +31210,15 @@
     "Mount Sushimura": {
       "translation": "寿司朗玛峰",
       "representative_tid": "TID_SAMURAI_SMASH_3",
+      "sources": [
+        "csv_logic/locations"
+      ],
+      "active_references": 0,
+      "disabled_references": 1
+    },
+    "Muddy Waters": {
+      "translation": "泥泞水域",
+      "representative_tid": "TID_SURVIVAL_DR_703",
       "sources": [
         "csv_logic/locations"
       ],
@@ -29834,6 +31581,15 @@
       "representative_tid": "TID_BRAWLBALL_52",
       "sources": [
         "csv_logic/locations"
+      ],
+      "active_references": 0,
+      "disabled_references": 1
+    },
+    "PINS": {
+      "translation": "表情",
+      "representative_tid": "TID_CATALOG_COLLECTION_EMOTES",
+      "sources": [
+        "csv_logic/catalog_collections"
       ],
       "active_references": 0,
       "disabled_references": 1
@@ -30315,15 +32071,6 @@
       "active_references": 0,
       "disabled_references": 1
     },
-    "Royal Flush": {
-      "translation": "胜券在握",
-      "representative_tid": "TID_GOLDRUSH_24A",
-      "sources": [
-        "csv_logic/locations"
-      ],
-      "active_references": 0,
-      "disabled_references": 1
-    },
     "Royal Runway": {
       "translation": "皇家秀场",
       "representative_tid": "TID_BATTLE_ROYALE_31",
@@ -30432,9 +32179,9 @@
       "active_references": 0,
       "disabled_references": 1
     },
-    "Scorched Stone": {
-      "translation": "焦黑大地",
-      "representative_tid": "TID_BATTLE_ROYALE_2",
+    "Sashimi Shores": {
+      "translation": "刺身海岸",
+      "representative_tid": "TID_SAMURAI_SMASH_5V5_2",
       "sources": [
         "csv_logic/locations"
       ],
@@ -32098,6 +33845,10 @@
       "translation": "超值礼包",
       "reason": "ignored_or_unreferenced"
     },
+    "BLIZZARD": {
+      "translation": "暴雪呼啸",
+      "reason": "ignored_or_unreferenced"
+    },
     "Brawl Pass Bundle": {
       "translation": "乱斗金券礼包",
       "reason": "ignored_or_unreferenced"
@@ -32138,12 +33889,24 @@
       "translation": "金币盛宴",
       "reason": "ignored_or_unreferenced"
     },
+    "Cold Snap": {
+      "translation": "强劲寒流",
+      "reason": "ignored_or_unreferenced"
+    },
     "Crate of Gems": {
       "translation": "一小箱宝石",
       "reason": "ignored_or_unreferenced"
     },
     "CREDITS": {
       "translation": "英雄券",
+      "reason": "ignored_or_unreferenced"
+    },
+    "CROWD CONTROL": {
+      "translation": "火力压制",
+      "reason": "ignored_or_unreferenced"
+    },
+    "CRYO SYRUP": {
+      "translation": "清凉冰饮",
       "reason": "ignored_or_unreferenced"
     },
     "CYBER WEEK DEAL": {
@@ -32162,12 +33925,20 @@
       "translation": "乱斗圣诞节快乐",
       "reason": "ignored_or_unreferenced"
     },
+    "HARD CANDY": {
+      "translation": "坚固糖衣",
+      "reason": "ignored_or_unreferenced"
+    },
     "Haul of Gems": {
       "translation": "一大箱宝石",
       "reason": "ignored_or_unreferenced"
     },
     "HAWKINS HUNT": {
       "translation": "霍金斯镇激战",
+      "reason": "ignored_or_unreferenced"
+    },
+    "HEALTHY ADDITIVES": {
+      "translation": "安全添加剂",
       "reason": "ignored_or_unreferenced"
     },
     "HIS MOTHER’S SON": {
@@ -32182,8 +33953,16 @@
       "translation": "极限充能",
       "reason": "ignored_or_unreferenced"
     },
+    "JACK IN THE BOX": {
+      "translation": "神秘玩偶匣",
+      "reason": "ignored_or_unreferenced"
+    },
     "Lunar Brawl Offer": {
       "translation": "新春大乱斗特惠",
+      "reason": "ignored_or_unreferenced"
+    },
+    "MAKING A MESS": {
+      "translation": "捣乱美味",
       "reason": "ignored_or_unreferenced"
     },
     "MEGA VALUE COIN PACK": {
@@ -32238,6 +34017,10 @@
       "translation": "摩登都会宝石礼包",
       "reason": "ignored_or_unreferenced"
     },
+    "Royal Flush": {
+      "translation": "胜券在握",
+      "reason": "ignored_or_unreferenced"
+    },
     "Satchel of Gems": {
       "translation": "一包宝石",
       "reason": "ignored_or_unreferenced"
@@ -32254,8 +34037,24 @@
       "translation": "玲珑之美",
       "reason": "ignored_or_unreferenced"
     },
+    "SNEAK PEEK": {
+      "translation": "先睹为快",
+      "reason": "ignored_or_unreferenced"
+    },
     "SOUL SWITCHER": {
       "translation": "灵体转换器",
+      "reason": "ignored_or_unreferenced"
+    },
+    "SPICY DICE": {
+      "translation": "骰子游戏",
+      "reason": "ignored_or_unreferenced"
+    },
+    "SPRING EJECTOR": {
+      "translation": "便携弹簧板",
+      "reason": "ignored_or_unreferenced"
+    },
+    "STAGE 5": {
+      "translation": "超能升阶",
       "reason": "ignored_or_unreferenced"
     },
     "STAR POWER": {
@@ -32270,8 +34069,20 @@
       "translation": "夏日特惠",
       "reason": "ignored_or_unreferenced"
     },
+    "SUPERCOOL": {
+      "translation": "寒气弥漫",
+      "reason": "ignored_or_unreferenced"
+    },
     "TIS THE SEASON": {
       "translation": "冬季礼包",
+      "reason": "ignored_or_unreferenced"
+    },
+    "TRASH GOBLIN DARRYL": {
+      "translation": "垃圾桶精\\q达里尔",
+      "reason": "ignored_or_unreferenced"
+    },
+    "Triple Threat": {
+      "translation": "三重危机",
       "reason": "ignored_or_unreferenced"
     },
     "WELCOME JULY": {
