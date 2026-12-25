@@ -9,7 +9,7 @@ use super::{Pipeline, StageGuard};
 use crate::config::{BatchMode, Config, matches_source_lang};
 use crate::model::Job;
 use crate::model::VideoMetadata;
-use crate::monitor::{run_ytdlp, ytdlp_command};
+use crate::monitor::run_ytdlp_with_fallback;
 use crate::subtitle::{self, Cue};
 use anyhow::{Context, Result, bail};
 use futures::{StreamExt, stream};
@@ -18,6 +18,7 @@ use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tokio::process::Command;
 use tokio::time::sleep;
 
 /// DeepSeek 负责选择语义边界，但这些可读性限制必须由程序兜底，不能只依赖提示词。
@@ -982,15 +983,19 @@ impl Pipeline {
 
         // 先做一次有界的元数据查询，再只下载选中的单条轨道。不能直接使用
         // `en.*`：它会匹配所有“英文源翻译成其他语言”的自动字幕。
-        let mut probe = ytdlp_command(&self.config.youtube, &self.db)?;
-        probe.args([
-            "--print",
-            SUBTITLE_TRACKS_TEMPLATE,
-            "--skip-download",
-            "--no-playlist",
-        ]);
-        probe.arg(url);
-        let probed = match run_ytdlp(probe, Duration::from_secs(120)).await {
+        let probe = |cmd: &mut Command| {
+            cmd.args([
+                "--print",
+                SUBTITLE_TRACKS_TEMPLATE,
+                "--skip-download",
+                "--no-playlist",
+                url,
+            ]);
+            Ok(())
+        };
+        let youtube = &self.config.youtube;
+        let timeout = Duration::from_secs(120);
+        let probed = match run_ytdlp_with_fallback(youtube, &self.db, timeout, probe).await {
             Ok(output) => output,
             Err(error) => return Err(stage.fail_now(error, 0)).context("字幕轨道查询失败"),
         };
@@ -1016,13 +1021,15 @@ impl Pipeline {
             return Ok(None);
         };
 
-        let mut download = ytdlp_command(&self.config.youtube, &self.db)?;
-        download.args(subtitle_download_args(&track));
-        download
-            .arg("-o")
-            .arg(work.join(format!("{video_id}.%(language)s.%(ext)s")));
-        download.arg(url);
-        let result = run_ytdlp(download, Duration::from_secs(180)).await;
+        let download = |cmd: &mut Command| {
+            cmd.args(subtitle_download_args(&track));
+            cmd.arg("-o")
+                .arg(work.join(format!("{video_id}.%(language)s.%(ext)s")));
+            cmd.arg(url);
+            Ok(())
+        };
+        let timeout = Duration::from_secs(180);
+        let result = run_ytdlp_with_fallback(youtube, &self.db, timeout, download).await;
         match result {
             Ok(out) => {
                 let found = {

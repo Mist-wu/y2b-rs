@@ -7,8 +7,8 @@ mod ytdlp;
 pub use gate::GateOutcome;
 pub(crate) use urls::{canonicalize_youtube_video_url, is_youtube_video_id};
 pub(crate) use ytdlp::{
-    YoutubeDownloadError, is_permanently_unavailable_source, note_youtube_failure, run_ytdlp,
-    ytdlp_command,
+    YoutubeDownloadError, is_permanently_unavailable_source, is_youtube_refusal,
+    note_youtube_failure, run_ytdlp_with_fallback,
 };
 pub use ytdlp::{contains_live_markers, exceeds_duration_limit, is_live_content_pending};
 
@@ -195,7 +195,8 @@ mod tests {
     use super::rss::reconcile_after_baseline;
     use super::urls::normalize_channel_url;
     use super::ytdlp::{
-        YOUTUBE_EXTRACTOR_ARGS, validate_duration, validate_single_video, ytdlp_command_routed,
+        YOUTUBE_EXTRACTOR_ARGS, validate_duration, validate_single_video, ytdlp_command,
+        ytdlp_command_routed,
     };
     use super::*;
     use crate::config::YoutubeConfig;

@@ -82,16 +82,45 @@ pub(super) const YOUTUBE_EXTRACTOR_ARGS: &str = "youtube:player_client=web_creat
 /// 构造带公共参数（YouTube 客户端、js 运行时、cookies）的 yt-dlp 命令，供各子命令复用。
 pub(crate) fn ytdlp_command(config: &YoutubeConfig, db: &Database) -> Result<Command> {
     let profile = db.download_profile()?;
-    let route = match profile.effective_route() {
+    let route = saved_route(config, &profile);
+    ytdlp_command_routed(config, &profile, route)
+}
+
+/// 同一路由上不带 cookies、使用 yt-dlp 默认客户端的命令。只作为账号客户端被拒后的
+/// 备用：需要登录才能看的内容必须走 `ytdlp_command`。
+fn ytdlp_anonymous_command(config: &YoutubeConfig, db: &Database) -> Result<Command> {
+    let profile = db.download_profile()?;
+    let route = saved_route(config, &profile);
+    ytdlp_base_command(config, &profile, route)
+}
+
+fn saved_route(config: &YoutubeConfig, profile: &DownloadProfile) -> DownloadRoute {
+    match profile.effective_route() {
         // 配置里移除了代理时回落到直连，而不是让所有下载报错到固定期满。
         DownloadRoute::Proxy if config.proxy.is_none() => DownloadRoute::Default,
         route => route,
-    };
-    ytdlp_command_routed(config, &profile, route)
+    }
 }
 
 /// 显式指定路由；供路由复查绕开已保存的固定值。
 pub(super) fn ytdlp_command_routed(
+    config: &YoutubeConfig,
+    profile: &DownloadProfile,
+    route: DownloadRoute,
+) -> Result<Command> {
+    let mut cmd = ytdlp_base_command(config, profile, route)?;
+    // 2026-08 起默认的 web_safari 客户端会在服务器账号上稳定返回
+    // `The page needs to be reloaded`。字幕路径曾单独指定 web_creator，导致
+    // 字幕可用但元数据和原片下载仍失败。统一放在公共入口，确保发现、元数据、
+    // 字幕和原片下载使用同一客户端；GVS token 由已部署的 bgutil provider 生成。
+    cmd.args(["--extractor-args", YOUTUBE_EXTRACTOR_ARGS]);
+    if config.cookies.exists() {
+        cmd.arg("--cookies").arg(&config.cookies);
+    }
+    Ok(cmd)
+}
+
+fn ytdlp_base_command(
     config: &YoutubeConfig,
     profile: &DownloadProfile,
     route: DownloadRoute,
@@ -108,20 +137,55 @@ pub(super) fn ytdlp_command_routed(
             cmd.arg("--proxy").arg(proxy);
         }
     }
-    // 2026-08 起默认的 web_safari 客户端会在服务器账号上稳定返回
-    // `The page needs to be reloaded`。字幕路径曾单独指定 web_creator，导致
-    // 字幕可用但元数据和原片下载仍失败。统一放在公共入口，确保发现、元数据、
-    // 字幕和原片下载使用同一客户端；GVS token 由已部署的 bgutil provider 生成。
-    cmd.args([
-        "--js-runtimes",
-        "node",
-        "--extractor-args",
-        YOUTUBE_EXTRACTOR_ARGS,
-    ]);
-    if config.cookies.exists() {
-        cmd.arg("--cookies").arg(&config.cookies);
-    }
+    cmd.args(["--js-runtimes", "node"]);
     Ok(cmd)
+}
+
+/// YouTube 拒绝媒体或字幕请求（403/429），与视频本身能否观看无关。
+pub(crate) fn is_youtube_refusal(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<ProcessFailure>()
+        .is_some_and(|failure| {
+            failure.output().stderr.lines().any(|line| {
+                line.starts_with("ERROR: ")
+                    && (line.contains("HTTP Error 403") || line.contains("HTTP Error 429"))
+            })
+        })
+}
+
+/// 先用账号客户端执行，被 YouTube 以 403/429 拒绝时改用免登录客户端再试一次。
+///
+/// 2026-12 起经备用代理时，账号客户端常常只放行视频开头约 60 秒，之后返回 403；
+/// 同一时刻同一出口的免登录客户端可以完整下载。`configure` 在每次执行前调用一次，
+/// 负责追加参数并清掉上一次留下的残片。两次都失败时返回账号客户端的错误，
+/// 避免把免登录客户端特有的提示当成视频状态。
+pub(crate) async fn run_ytdlp_with_fallback(
+    config: &YoutubeConfig,
+    db: &Database,
+    timeout: Duration,
+    configure: impl Fn(&mut Command) -> Result<()>,
+) -> Result<ProcessOutput> {
+    let start = std::time::Instant::now();
+    let mut cmd = ytdlp_command(config, db)?;
+    configure(&mut cmd)?;
+    let error = match run_ytdlp(cmd, timeout).await {
+        Err(error) if is_youtube_refusal(&error) => error,
+        result => return result,
+    };
+    tracing::warn!("YouTube 拒绝账号客户端（403/429），改用免登录客户端重试");
+    let mut cmd = ytdlp_anonymous_command(config, db)?;
+    configure(&mut cmd)?;
+    match run_ytdlp(cmd, timeout.saturating_sub(start.elapsed())).await {
+        Ok(mut output) => {
+            tracing::info!("免登录客户端重试成功");
+            output.duration_ms = start.elapsed().as_millis() as i64;
+            Ok(output)
+        }
+        Err(fallback) => {
+            tracing::warn!(error = %fallback, "免登录客户端重试也失败");
+            Err(error)
+        }
+    }
 }
 
 // 同一 URL 偶发返回此播放器错误，下一次提取可能成功。只重试单视频提取阶段，

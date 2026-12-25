@@ -9,7 +9,8 @@ use crate::db::{Database, PREPARE_CLAIM_KIND};
 use crate::model::{Job, JobStatus, PreparedUpload, TransferMode, VideoMetadata};
 use crate::monitor::{
     Monitor, YoutubeDownloadError, exceeds_duration_limit, is_live_content_pending,
-    is_permanently_unavailable_source, note_youtube_failure, run_ytdlp, ytdlp_command,
+    is_permanently_unavailable_source, is_youtube_refusal, note_youtube_failure,
+    run_ytdlp_with_fallback,
 };
 use crate::process::run_monitored;
 use anyhow::{Context, Result, bail};
@@ -310,6 +311,18 @@ const RETRY_CAP_SECONDS: i64 = 3600;
 /// 已入队的直播/预约每 30 分钟复查一次，直到完整回放可用。
 const LIVE_RETRY_SECONDS: i64 = 30 * 60;
 
+/// 403/429 拒绝往往持续数小时。间隔放大后 5 次尝试覆盖约 4–7 小时，而不是 2 小时。
+const REFUSED_RETRY_MULTIPLIER: i64 = 3;
+
+fn prepare_retry_delay_seconds(attempt: i64, error: &anyhow::Error) -> i64 {
+    let delay = retry_delay_seconds(attempt);
+    if is_youtube_refusal(error) {
+        delay * REFUSED_RETRY_MULTIPLIER
+    } else {
+        delay
+    }
+}
+
 fn retry_delay_seconds(attempt: i64) -> i64 {
     let jitter = crate::retry::random_jitter_factor();
     // 将首次重试的 [0.5, 1.5] 线性映射到 [1.0, 1.5]。
@@ -595,7 +608,7 @@ impl Pipeline {
                     if deferred_live {
                         LIVE_RETRY_SECONDS
                     } else {
-                        retry_delay_seconds(attempt)
+                        prepare_retry_delay_seconds(attempt, e)
                     },
                 )?;
             } else {
@@ -815,31 +828,36 @@ impl Pipeline {
                 }
             }
         }
-        // 没有最终文件时也可能残留 `.part` 或单独音视频流；从干净目录重下，
-        // 避免继续使用曾返回短读/503 的分片。
-        remove_raw_video_outputs(work, video_id)?;
         let mut stage = StageGuard::start(&self.db, job_id, "video_download", None, None, None)?;
         let mut output_guard = DownloadOutputGuard::new(work, video_id);
-        let mut cmd = ytdlp_command(&self.config.youtube, &self.db)?;
         let format = download_format_selector(
             meta,
             self.config.youtube.max_pixels,
             self.config.youtube.max_fps,
         );
-        cmd.args([
-            "--no-playlist",
-            "--abort-on-unavailable-fragments",
-            "--concurrent-fragments",
-            "1",
-            "--merge-output-format",
-            "mp4",
-            "-f",
-            &format,
-        ]);
-        cmd.arg("-o")
-            .arg(work.join(format!("{video_id}.raw.%(ext)s")));
-        cmd.arg(url);
-        let out = match run_ytdlp(cmd, Duration::from_secs(7200)).await {
+        let configure = |cmd: &mut Command| {
+            // 没有最终文件时也可能残留 `.part` 或单独音视频流；从干净目录重下，
+            // 避免继续使用曾返回短读/403/503 的分片。
+            remove_raw_video_outputs(work, video_id)?;
+            cmd.args([
+                "--no-playlist",
+                "--abort-on-unavailable-fragments",
+                "--concurrent-fragments",
+                "1",
+                "--merge-output-format",
+                "mp4",
+                "-f",
+                &format,
+            ]);
+            cmd.arg("-o")
+                .arg(work.join(format!("{video_id}.raw.%(ext)s")));
+            cmd.arg(url);
+            Ok(())
+        };
+        let timeout = Duration::from_secs(7200);
+        let out = match run_ytdlp_with_fallback(&self.config.youtube, &self.db, timeout, configure)
+            .await
+        {
             Ok(out) => out,
             Err(error) => {
                 let error = stage.fail_now(error, 0);
@@ -1041,6 +1059,119 @@ mod tests {
             classify_prepare_failure(&timeout),
             PrepareFailureClass::Retryable
         );
+    }
+
+    /// 账号客户端下载到一半返回 `$ACCOUNT_ERROR`；免登录客户端按 `anonymous` 执行。
+    fn refusing_ytdlp(root: &Path, account_error: &str, anonymous: &str) -> Pipeline {
+        use std::os::unix::fs::PermissionsExt;
+        let script = |name: &str, body: String| {
+            let path = root.join(name);
+            fs::write(&path, body).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let mut config = Config::default();
+        config.runtime.download_dir = root.join("downloads");
+        config.youtube.cookies = root.join("cookies.txt");
+        fs::write(&config.youtube.cookies, "cookies").unwrap();
+        config.youtube.yt_dlp = script(
+            "yt-dlp",
+            format!(
+                r#"#!/bin/sh
+printf '%s\n' "$*" >> '{log}'
+args="$*"
+while [ $# -gt 0 ]; do
+  case "$1" in -o) out=$(printf %s "$2" | sed 's/%(ext)s/mp4/'); shift ;; esac
+  shift
+done
+case "$args" in
+  *web_creator*) echo partial > "$out.part"; echo '{account_error}' >&2; exit 1 ;;
+esac
+{anonymous}
+"#,
+                log = root.join("calls").display()
+            ),
+        );
+        config.render.ffprobe = script(
+            "ffprobe",
+            r#"#!/bin/sh
+echo '{"format":{"duration":"120"},"streams":[{"codec_type":"video","width":1920,"height":1080},{"codec_type":"audio"}]}'
+"#
+            .into(),
+        );
+        Pipeline::new(config, Database::open(&root.join("state.db")).unwrap())
+    }
+
+    async fn download_with(pipeline: &Pipeline) -> Result<PathBuf> {
+        let meta = testing::metadata();
+        let work = pipeline.config.runtime.download_dir.join(&meta.id);
+        fs::create_dir_all(&work).unwrap();
+        let id = pipeline
+            .db
+            .create_job(crate::db::NewJob {
+                channel_id: None,
+                video_id: &meta.id,
+                url: &meta.url,
+                title: None,
+                published: None,
+                updated: None,
+                transfer_mode: TransferMode::Direct,
+            })?
+            .unwrap();
+        pipeline.download_video(&id, &meta.url, &meta, &work).await
+    }
+
+    const MEDIA_403: &str = "ERROR: unable to download video data: HTTP Error 403: Forbidden";
+
+    #[tokio::test]
+    async fn refused_media_is_downloaded_again_without_cookies_from_a_clean_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let pipeline = refusing_ytdlp(
+            root.path(),
+            MEDIA_403,
+            r#"[ -e "$out.part" ] && exit 9; head -c 2048 /dev/zero > "$out""#,
+        );
+        let video = download_with(&pipeline).await.unwrap();
+        assert!(video.ends_with("video.raw.mp4"));
+        let calls = fs::read_to_string(root.path().join("calls")).unwrap();
+        let calls = calls.lines().collect::<Vec<_>>();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].contains("--cookies"));
+        assert!(!calls[1].contains("--cookies") && !calls[1].contains("--extractor-args"));
+        // 除客户端参数外，两次请求的格式、输出和地址完全一致。
+        let tail = |call: &str| call[call.find("--no-playlist").unwrap()..].to_owned();
+        assert_eq!(tail(calls[0]), tail(calls[1]));
+    }
+
+    #[tokio::test]
+    async fn failed_fallback_keeps_the_account_error_and_waits_longer() {
+        let root = tempfile::tempdir().unwrap();
+        let pipeline = refusing_ytdlp(
+            root.path(),
+            MEDIA_403,
+            "echo 'ERROR: [youtube] video: Private video' >&2; exit 1",
+        );
+        let error = download_with(&pipeline).await.unwrap_err();
+        assert_eq!(
+            classify_prepare_failure(&error),
+            PrepareFailureClass::Retryable
+        );
+        assert!(is_youtube_refusal(&error));
+        assert!(format!("{error:#}").contains("HTTP Error 403"));
+        for attempt in 1..5 {
+            assert!(prepare_retry_delay_seconds(attempt, &error) >= 1800);
+            assert!(prepare_retry_delay_seconds(attempt, &anyhow::anyhow!("timeout")) <= 3600);
+        }
+    }
+
+    #[tokio::test]
+    async fn other_download_errors_do_not_switch_client() {
+        let root = tempfile::tempdir().unwrap();
+        let pipeline = refusing_ytdlp(root.path(), "ERROR: [youtube] video: Private video", "");
+        let error = download_with(&pipeline).await.unwrap_err();
+        assert!(!is_youtube_refusal(&error));
+        let calls = fs::read_to_string(root.path().join("calls")).unwrap();
+        assert_eq!(calls.lines().count(), 1);
     }
 
     #[tokio::test]
