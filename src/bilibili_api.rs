@@ -1,4 +1,4 @@
-//! B站创作中心 CC 字幕客户端：给已投稿视频查询/提交软字幕。
+//! B站创作中心客户端：给已投稿视频查询/提交软字幕，以及加入合集。
 //!
 //! 实测接口（2026-08，api.bilibili.com）：
 //! - GET  `/x/web-interface/view?bvid=`          稿件信息（aid/cid）
@@ -8,6 +8,11 @@
 //!
 //! 提交的 `data` 是 JSON 字符串：{"body":[{"from":秒,"to":秒,"content":"文本","location":1|2}]}
 //! location: 1=底部, 2=顶部。语言用短码（zh/en/ja…）。
+//!
+//! 合集接口（实测 2026-12，member.bilibili.com/x2/creative/web）：
+//! - GET  `/season?id=`                          合集信息，含小节 ID
+//! - GET  `/season/section?id=`                  小节内的全部视频
+//! - POST `/season/section/episodes/add`         把视频加到小节末尾（JSON，csrf 同时放查询参数和正文）
 use crate::youtube_api::{bounded_http_client, read_response_body};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -17,6 +22,7 @@ use std::path::Path;
 const VIEW_API: &str = "https://api.bilibili.com/x/web-interface/view";
 const LAN_API: &str = "https://api.bilibili.com/x/v2/dm/subtitle/lan/search/cid";
 const SUBMIT_API: &str = "https://api.bilibili.com/x/v2/dm/subtitle/draft/save";
+const SEASON_API: &str = "https://member.bilibili.com/x2/creative/web/season";
 const BILIBILI_API_BODY_LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
@@ -36,7 +42,7 @@ pub struct CcCue {
     pub content: String,
 }
 
-pub struct BiliSubtitleClient {
+pub struct BilibiliClient {
     http: reqwest::Client,
     cookie_header: String,
     csrf: String,
@@ -102,7 +108,24 @@ fn language_matches(actual: &str, requested: &str) -> bool {
     actual.eq_ignore_ascii_case(requested)
 }
 
-impl BiliSubtitleClient {
+fn first_section_id(season: &serde_json::Value) -> Option<u64> {
+    season
+        .pointer("/data/sections/sections/0/id")
+        .and_then(serde_json::Value::as_u64)
+}
+
+/// 空小节的 `episodes` 是 `null`；字段整个缺失说明接口变了，不能当成“不在合集里”。
+fn section_contains(section: &serde_json::Value, aid: i64) -> Result<bool> {
+    match section.pointer("/data/episodes") {
+        Some(serde_json::Value::Null) => Ok(false),
+        Some(serde_json::Value::Array(episodes)) => Ok(episodes
+            .iter()
+            .any(|item| item["aid"].as_i64() == Some(aid))),
+        _ => bail!("合集小节响应缺少 episodes"),
+    }
+}
+
+impl BilibiliClient {
     /// 从 biliup 格式的 cookies JSON 文件读取登录态（SESSDATA/bili_jct 等）。
     pub fn from_cookies_file(path: &Path) -> Result<Self> {
         let raw = std::fs::read_to_string(path)
@@ -182,6 +205,57 @@ impl BiliSubtitleClient {
             .unwrap_or(false))
     }
 
+    /// 把稿件加到合集第一个小节的末尾；已经在里面时返回 `false`，不重复提交。
+    ///
+    /// 每次都先查成员：上一次提交可能已经生效，只是响应丢失。
+    pub async fn join_season(&self, view: &VideoView, season_id: u64) -> Result<bool> {
+        let season = self.season_get(SEASON_API, season_id, "查询合集").await?;
+        let section_id =
+            first_section_id(&season).with_context(|| format!("合集 {season_id} 没有小节信息"))?;
+        let section = self
+            .season_get(&format!("{SEASON_API}/section"), section_id, "查询合集小节")
+            .await?;
+        if section_contains(&section, view.aid)? {
+            return Ok(false);
+        }
+        let response = self
+            .http
+            .post(format!("{SEASON_API}/section/episodes/add"))
+            .query(&[("csrf", &self.csrf)])
+            .header("Referer", "https://member.bilibili.com/")
+            .header("Cookie", &self.cookie_header)
+            .json(&json!({
+                "sectionId": section_id,
+                "episodes": [{
+                    "title": view.title,
+                    "aid": view.aid,
+                    "cid": view.cid,
+                    "charging_pay": 0,
+                }],
+                "csrf": self.csrf,
+            }))
+            .send()
+            .await
+            // URL 带 csrf，不能进日志。
+            .map_err(reqwest::Error::without_url)?;
+        ensure_code_ok(&response_json(response).await?, "加入合集")?;
+        Ok(true)
+    }
+
+    async fn season_get(&self, url: &str, id: u64, action: &str) -> Result<serde_json::Value> {
+        let response = self
+            .http
+            .get(url)
+            .query(&[("id", id)])
+            .header("Referer", "https://member.bilibili.com/")
+            .header("Cookie", &self.cookie_header)
+            .send()
+            .await?;
+        let value = response_json(response).await?;
+        ensure_code_ok(&value, &format!("{action} {id} "))?;
+        Ok(value)
+    }
+
     /// 提交字幕（submit=1 直接发布，走 B站审核）。
     pub async fn submit(&self, view: &VideoView, lan: &str, cues: &[CcCue]) -> Result<()> {
         let body: Vec<serde_json::Value> = cues
@@ -237,5 +311,23 @@ impl BiliSubtitleClient {
             }
             None => bail!("提交字幕失败: 响应缺少 code"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn season_membership_is_read_from_the_section_response() {
+        let season = json!({"data": {"sections": {"sections": [{"id": 9881386}, {"id": 2}]}}});
+        assert_eq!(first_section_id(&season), Some(9881386));
+        assert_eq!(first_section_id(&json!({"data": null})), None);
+
+        let section = json!({"data": {"episodes": [{"id": 5, "aid": 117039570097819_i64}]}});
+        assert!(section_contains(&section, 117039570097819).unwrap());
+        assert!(!section_contains(&section, 5).unwrap());
+        assert!(!section_contains(&json!({"data": {"episodes": null}}), 5).unwrap());
+        assert!(section_contains(&json!({"data": {}}), 5).is_err());
     }
 }

@@ -2,7 +2,7 @@
 
 # y2b-rs
 
-**监控 YouTube 频道 → 下载 → DeepSeek API 分句翻译 → 投稿 Bilibili → 自动补中文 CC 字幕**
+**监控 YouTube 频道 → 下载 → DeepSeek API 分句翻译 → 投稿 Bilibili → 自动补中文 CC 字幕 → 加入合集**
 
 Rust CLI 打包成单个二进制文件，用 SQLite 保存队列，可在云服务器上无人值守运行。
 

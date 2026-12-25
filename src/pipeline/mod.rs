@@ -2,7 +2,7 @@
 //!
 //! 具体环节分散在子模块中：`ai` 负责 DeepSeek HTTP 调用与 token 估算，`subtitle_flow`
 //! 负责字幕获取/分句/翻译，`publication` 负责投稿元数据，`upload` 负责 biliup
-//! 与投稿窗口，`cc` 负责中文 CC 字幕补交。
+//! 与投稿窗口，`cc` 负责中文 CC 字幕补交，`season` 负责投稿后加入合集。
 use crate::config::Config;
 use crate::db::download_repair::{DownloadStage, RepairKind};
 use crate::db::{Database, PREPARE_CLAIM_KIND};
@@ -32,6 +32,7 @@ mod ai_prompt;
 mod cc;
 mod cover;
 mod publication;
+mod season;
 mod subtitle_flow;
 mod upload;
 

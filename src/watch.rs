@@ -242,6 +242,7 @@ struct Workers {
     prepare: Option<tokio::task::JoinHandle<()>>,
     upload: Option<tokio::task::JoinHandle<()>>,
     subtitle: Option<tokio::task::JoinHandle<()>>,
+    season: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// 每秒推进准备/上传队列，并在 Ctrl-C 时收尾。
@@ -276,9 +277,14 @@ async fn schedule_loop(config: &tokio::sync::watch::Receiver<Config>, db: &Datab
             }
         }
     };
-    for worker in [workers.prepare, workers.upload, workers.subtitle]
-        .into_iter()
-        .flatten()
+    for worker in [
+        workers.prepare,
+        workers.upload,
+        workers.subtitle,
+        workers.season,
+    ]
+    .into_iter()
+    .flatten()
     {
         worker.abort();
         let _ = worker.await;
@@ -296,6 +302,7 @@ async fn schedule_tick(
     reap_worker(&mut workers.prepare, "准备工作线程").await;
     reap_worker(&mut workers.upload, "上传工作线程").await;
     reap_worker(&mut workers.subtitle, "字幕工作线程").await;
+    reap_worker(&mut workers.season, "合集工作线程").await;
     if workers.prepare.is_none()
         && !ai_circuit_breaker.is_open()
         && let Some(job) = db.claim_next_prepare_job()?
@@ -332,6 +339,16 @@ async fn schedule_tick(
             let job_id = job.id.clone();
             if let Err(error) = pipeline.submit_pending_subtitle(job).await {
                 tracing::error!(job_id, %error, "CC 字幕补交失败");
+            }
+        }));
+    }
+    if workers.season.is_none()
+        && let Some(pending) = db.next_pending_season()?
+    {
+        let pipeline = Pipeline::new(config.borrow().clone(), db.clone());
+        workers.season = Some(tokio::spawn(async move {
+            if let Err(error) = pipeline.join_pending_season(pending).await {
+                tracing::error!(%error, "保存合集加入结果失败");
             }
         }));
     }

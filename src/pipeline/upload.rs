@@ -354,7 +354,7 @@ impl Pipeline {
             completion_status,
             mode,
             UploadCompletionTiming {
-                subtitle_delay_seconds: CC_INITIAL_DELAY_SECONDS,
+                followup_delay_seconds: CC_INITIAL_DELAY_SECONDS,
                 next_submit_at,
             },
         )?;
@@ -467,7 +467,7 @@ impl Pipeline {
                 completion_status,
                 mode,
                 UploadCompletionTiming {
-                    subtitle_delay_seconds: CC_INITIAL_DELAY_SECONDS,
+                    followup_delay_seconds: CC_INITIAL_DELAY_SECONDS,
                     next_submit_at,
                 },
             )

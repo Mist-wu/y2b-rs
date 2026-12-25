@@ -36,9 +36,9 @@ pub struct NewVideoCandidate<'a> {
     pub source: CandidateSource,
 }
 
-/// 投稿完成事务共同使用的字幕首次检查时间和全局投稿冷却时间。
+/// 投稿完成事务共同使用的首次检查时间（字幕和合集）与全局投稿冷却时间。
 pub struct UploadCompletionTiming {
-    pub subtitle_delay_seconds: i64,
+    pub followup_delay_seconds: i64,
     pub next_submit_at: Option<DateTime<Utc>>,
 }
 
@@ -53,6 +53,16 @@ pub(crate) struct SubtitleAttempt {
 pub(crate) enum SubtitleAttemptDecision {
     Submit(String),
     QueryOnly(SubtitleAttempt),
+}
+
+/// 已投稿、等待加入合集的任务。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingSeason {
+    pub job_id: String,
+    pub bvid: String,
+    /// 已经失败的次数。
+    pub attempt: i64,
+    pub youtube_channel_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -134,7 +144,7 @@ const LEGACY_BILIBILI_UPLOAD_HOLD_OWNER: &str = "bilibili.upload_hold_owner";
 const LEGACY_BILIBILI_UPLOAD_HOLD_PREVIOUS: &str = "bilibili.upload_hold_previous";
 const LEGACY_BILIBILI_UPLOAD_HOLD_UNTIL: &str = "2099-12-31T23:59:59+00:00";
 /// 当前二进制能够完整理解的数据库迁移版本。
-pub const CURRENT_SCHEMA_VERSION: i64 = 28;
+pub const CURRENT_SCHEMA_VERSION: i64 = 29;
 
 mod discovery;
 pub mod download_repair;
@@ -144,6 +154,7 @@ mod jobs;
 mod maintenance;
 mod rows;
 mod schema;
+mod seasons;
 mod subtitles;
 mod telemetry;
 

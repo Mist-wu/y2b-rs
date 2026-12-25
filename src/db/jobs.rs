@@ -418,9 +418,9 @@ impl Database {
         let (queue_subtitle, final_status) = upload_completion(completion_status, mode)?;
         let now = Utc::now();
         let now_text = format_timestamp(now);
-        let subtitle_retry_at = queue_subtitle.then(|| {
-            format_timestamp(now + chrono::Duration::seconds(timing.subtitle_delay_seconds))
-        });
+        let followup_at =
+            format_timestamp(now + chrono::Duration::seconds(timing.followup_delay_seconds));
+        let subtitle_retry_at = queue_subtitle.then_some(&followup_at);
         let mut connection = self.conn();
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let attempt_changed = tx.execute(
@@ -429,12 +429,13 @@ impl Database {
             params![bvid, &now_text, attempt_id, id],
         )?;
         let job_changed = tx.execute(
-            "UPDATE jobs SET bvid=?,status=?,error=NULL,prepared_upload_json=NULL,retry_at=NULL,subtitle_attempt=0,subtitle_retry_at=?,claim_kind=NULL,claim_owner=NULL,claim_expires_at=NULL,updated_at=? \
+            "UPDATE jobs SET bvid=?,status=?,error=NULL,prepared_upload_json=NULL,retry_at=NULL,subtitle_attempt=0,subtitle_retry_at=?,season_attempt=0,season_retry_at=?,claim_kind=NULL,claim_owner=NULL,claim_expires_at=NULL,updated_at=? \
              WHERE id=? AND status='uploading' AND claim_kind=? AND claim_owner=?",
             params![
                 bvid,
                 final_status.to_string(),
                 subtitle_retry_at,
+                &followup_at,
                 &now_text,
                 id,
                 UPLOAD_CLAIM_KIND,
@@ -560,9 +561,9 @@ impl Database {
         let (queue_subtitle, final_status) = upload_completion(completion_status, mode)?;
         let now = Utc::now();
         let now_text = format_timestamp(now);
-        let subtitle_retry_at = queue_subtitle.then(|| {
-            format_timestamp(now + chrono::Duration::seconds(timing.subtitle_delay_seconds))
-        });
+        let followup_at =
+            format_timestamp(now + chrono::Duration::seconds(timing.followup_delay_seconds));
+        let subtitle_retry_at = queue_subtitle.then_some(&followup_at);
         let mut connection = self.conn();
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let Some((attempt_id, _)) = uncertain_upload_attempt(&tx, id)? else {
@@ -574,12 +575,13 @@ impl Database {
             params![bvid, &now_text, attempt_id, id],
         )?;
         let changed = tx.execute(
-            "UPDATE jobs SET bvid=?,status=?,error=NULL,prepared_upload_json=NULL,retry_at=NULL,subtitle_attempt=0,subtitle_retry_at=?,claim_kind=NULL,claim_owner=NULL,claim_expires_at=NULL,updated_at=? \
+            "UPDATE jobs SET bvid=?,status=?,error=NULL,prepared_upload_json=NULL,retry_at=NULL,subtitle_attempt=0,subtitle_retry_at=?,season_attempt=0,season_retry_at=?,claim_kind=NULL,claim_owner=NULL,claim_expires_at=NULL,updated_at=? \
              WHERE id=? AND status='upload_uncertain'",
             params![
                 bvid,
                 final_status.to_string(),
                 subtitle_retry_at,
+                &followup_at,
                 &now_text,
                 id
             ],

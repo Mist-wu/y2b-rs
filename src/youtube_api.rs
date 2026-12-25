@@ -78,7 +78,12 @@ pub(crate) async fn read_response_body(
         .unwrap_or_default()
         .min(limit);
     let mut body = Vec::with_capacity(capacity);
-    while let Some(chunk) = response.chunk().await? {
+    // 请求地址可能带 API key 或 csrf，不能随错误进日志。
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(reqwest::Error::without_url)?
+    {
         if chunk.len() > limit.saturating_sub(body.len()) {
             return Err(ResponseBodyError::TooLarge { limit });
         }

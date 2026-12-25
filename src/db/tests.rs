@@ -502,7 +502,7 @@ fn maintenance_hold_does_not_interrupt_already_claimed_work() {
             JobStatus::Completed,
             TransferMode::Direct,
             UploadCompletionTiming {
-                subtitle_delay_seconds: 90,
+                followup_delay_seconds: 90,
                 next_submit_at: None,
             },
         )
@@ -748,7 +748,7 @@ fn upload_completion_commit_failure_never_reopens_submission() {
             JobStatus::Completed,
             TransferMode::Direct,
             UploadCompletionTiming {
-                subtitle_delay_seconds: 90,
+                followup_delay_seconds: 90,
                 next_submit_at: Some(Utc::now() + chrono::Duration::minutes(30)),
             },
         )
@@ -1007,7 +1007,7 @@ fn creator_reconciliation_confirms_uncertain_attempt_without_retrying() {
             JobStatus::Completed,
             TransferMode::Translated,
             UploadCompletionTiming {
-                subtitle_delay_seconds: 90,
+                followup_delay_seconds: 90,
                 next_submit_at: Some(next_submit_at),
             },
         )

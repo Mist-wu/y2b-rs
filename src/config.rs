@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -89,6 +89,20 @@ pub struct BilibiliConfig {
     pub cookies: PathBuf,
     pub submit_interval_seconds: u64,
     pub rate_limit_cooldown_seconds: u64,
+    /// `seasons` 没有列出的频道投稿后加入的合集；不设则这些频道不加入合集。
+    pub default_season: Option<u64>,
+    /// 投稿后自动加入的 B 站合集：YouTube 频道 ID（`UC…`）→ 合集 ID。
+    ///
+    /// 按 YouTube 频道 ID 而不是本地频道 id 映射：手动任务可能来自没有监控的频道。
+    pub seasons: BTreeMap<String, u64>,
+}
+
+impl BilibiliConfig {
+    pub fn season_for(&self, youtube_channel_id: Option<&str>) -> Option<u64> {
+        youtube_channel_id
+            .and_then(|id| self.seasons.get(id).copied())
+            .or(self.default_season)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -245,6 +259,8 @@ impl Default for BilibiliConfig {
             cookies: b.join("bilibili_cookies.json"),
             submit_interval_seconds: 1800,
             rate_limit_cooldown_seconds: 21600,
+            default_season: None,
+            seasons: BTreeMap::new(),
         }
     }
 }
@@ -494,6 +510,16 @@ impl Config {
                 "youtube.proxy 必须是 socks5/socks5h/http/https 地址"
             );
         }
+        if let Some(season) = self.bilibili.default_season {
+            positive(season, "bilibili.default_season")?;
+        }
+        for (channel, season) in &self.bilibili.seasons {
+            anyhow::ensure!(
+                channel.starts_with("UC") && channel.len() == 24,
+                "bilibili.seasons 的键必须是 YouTube 频道 ID（UC 开头共 24 位）: {channel}"
+            );
+            positive(*season, "bilibili.seasons")?;
+        }
         for url in self.youtube.control_urls() {
             anyhow::ensure!(
                 !url.contains(','),
@@ -628,6 +654,26 @@ mod tests {
         assert_invalid(&config, "youtube.proxy");
         config.youtube.proxy = Some("not a url".into());
         assert_invalid(&config, "youtube.proxy");
+    }
+
+    #[test]
+    fn seasons_fall_back_to_the_default_and_survive_a_round_trip() {
+        const RO: &str = "UCfjQOWJqoQ69BUaUZtFtGZg";
+        let mut config: Config = toml::from_str(&format!(
+            "[bilibili]\ndefault_season = 9\n[bilibili.seasons]\n{RO} = 7\n"
+        ))
+        .unwrap();
+        config.validate().unwrap();
+        config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+        assert_eq!(config.bilibili.season_for(Some(RO)), Some(7));
+        assert_eq!(config.bilibili.season_for(Some("UCother")), Some(9));
+        assert_eq!(config.bilibili.season_for(None), Some(9));
+        assert_eq!(Config::default().bilibili.season_for(Some(RO)), None);
+
+        config.bilibili.seasons.insert("@RO".into(), 7);
+        assert_invalid(&config, "bilibili.seasons");
+        config.bilibili.seasons = BTreeMap::from([(RO.into(), 0)]);
+        assert_invalid(&config, "bilibili.seasons");
     }
 
     #[test]

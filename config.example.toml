@@ -44,6 +44,13 @@ cookies = "/var/lib/y2b/bilibili_cookies.json"
 # 新投稿之间至少间隔 30 分钟；B站返回 21566 后全局冷却 6 小时。
 submit_interval_seconds = 1800
 rate_limit_cooldown_seconds = 21600
+# 投稿成功后自动加入的 B 站合集。合集要先在创作中心建好，ID 见合集管理页地址或 `bili season list`。
+# 没有在 [bilibili.seasons] 列出的频道加入 default_season；两者都不设就不加入合集。
+# default_season = 1234567
+
+# YouTube 频道 ID → 合集 ID。多个频道可以共用一个合集。
+# [bilibili.seasons]
+# UCxxxxxxxxxxxxxxxxxxxxxx = 1234567
 
 [ai]
 base_url = "https://api.deepseek.com"

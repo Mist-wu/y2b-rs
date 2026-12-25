@@ -74,7 +74,7 @@ fn uncertain_attempt_error(attempt: &SubtitleAttempt, detail: impl Into<String>)
 }
 
 /// CC 补交第 `attempt` 次失败后到下次可领取的秒数。
-fn cc_retry_delay_seconds(attempt: i64, video_not_ready: bool) -> i64 {
+pub(super) fn cc_retry_delay_seconds(attempt: i64, video_not_ready: bool) -> i64 {
     let base = if video_not_ready {
         CC_NOT_READY_BASE_SECONDS
     } else {
@@ -201,7 +201,7 @@ pub(super) fn cc_cues_from(cues: &[Cue], max_to: Option<f64>) -> Vec<CcCue> {
 
 /// B 站稿件上传后尚未处理完成时，view 接口返回 code=-404（“啥都木有”）。
 /// 该错误是瞬时的，值得退避重试。
-fn is_bilibili_video_not_ready(error: &anyhow::Error) -> bool {
+pub(super) fn is_bilibili_video_not_ready(error: &anyhow::Error) -> bool {
     error
         .chain()
         .any(|cause| cause.to_string().contains("code=-404"))
@@ -430,7 +430,7 @@ impl Pipeline {
                 ..VideoMetadata::default()
             });
         let client =
-            bilibili_api::BiliSubtitleClient::from_cookies_file(&self.config.bilibili.cookies)?;
+            bilibili_api::BilibiliClient::from_cookies_file(&self.config.bilibili.cookies)?;
         let view = client.view(bvid).await?;
         if client.has_subtitle_lan(view.cid, "zh").await? {
             // `zh` 是投稿者提交的中文 CC；平台自动翻译使用 `zh-CN`，不能在这里

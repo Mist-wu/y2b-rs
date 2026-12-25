@@ -395,6 +395,25 @@ impl Database {
             [],
         )?;
         tx.commit()?;
+
+        // v29: 投稿后自动加入合集的队列。season_retry_at 非 NULL 表示还没加入，
+        // 升级前的稿件保持 NULL，不会被补加。
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        add_columns(
+            &tx,
+            "jobs",
+            &[
+                ("season_attempt", "INTEGER NOT NULL DEFAULT 0"),
+                ("season_retry_at", "TEXT"),
+            ],
+        )?;
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_season ON jobs(season_retry_at)
+               WHERE season_retry_at IS NOT NULL;
+             INSERT OR IGNORE INTO schema_migrations(version,applied_at)
+               VALUES(29,CURRENT_TIMESTAMP);",
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
