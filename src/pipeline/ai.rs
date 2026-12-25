@@ -142,7 +142,41 @@ fn parse_completion(body: &Value) -> Result<Value> {
         .trim_start_matches("```")
         .trim_end_matches("```")
         .trim();
-    serde_json::from_str(clean).context("DeepSeek 最终文本不是 JSON")
+    serde_json::from_str(clean).or_else(|error| {
+        let repaired = repair_translations(clean)
+            .ok_or(error)
+            .context("DeepSeek 最终文本不是 JSON")?;
+        tracing::info!("DeepSeek 翻译结果的 JSON 结构错误已修复");
+        Ok(repaired)
+    })
+}
+
+/// 修复翻译结果里固定的几种结构错误：索引后多一个引号（`"i":26","text"`）、条目后多一个
+/// 右括号（`}},{`）、条目前少一个左括号（`},"i":27`）。线上 30 天内 296 次“不是 JSON”中
+/// 有 254 次属于这几种，译文本身完整。
+///
+/// 只改动条目之间的结构，不改译文；这些片段含未转义的引号，不会出现在合法的字符串里。
+/// 含空译文的结果不接受，交回原有重试。条目数量和顺序仍由调用方校验。
+fn repair_translations(text: &str) -> Option<Value> {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static RULES: LazyLock<[(Regex, &str); 3]> = LazyLock::new(|| {
+        [
+            (r#"("i"\s*:\s*\d+)"(\s*,\s*"text")"#, "$1$2"),
+            (r#"\}\s*,\s*\}\s*,\s*\{(\s*"i")"#, "},{$1"),
+            (r#"\}\s*,\s*("i"\s*:)"#, "},{$1"),
+        ]
+        .map(|(pattern, to)| (Regex::new(pattern).expect("固定修复正则必须有效"), to))
+    });
+    let mut text = text.to_owned();
+    for (pattern, to) in RULES.iter() {
+        text = pattern.replace_all(&text, *to).into_owned();
+    }
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let rows = parse_translations(&value).ok()?;
+    rows.iter()
+        .all(|(_, text)| !text.trim().is_empty())
+        .then_some(value)
 }
 
 /// 每次实际请求 DeepSeek 前先落一条 `started`，所有正常返回和错误路径再原位收尾。
@@ -405,6 +439,29 @@ mod tests {
     use crate::pipeline::testing::{completion, mock_ai};
     use crate::{config::Config, db::NewJob, model::TransferMode};
     use axum::http::StatusCode;
+
+    #[test]
+    fn known_structural_errors_in_translations_are_repaired_without_touching_text() {
+        // 三种错误均取自线上响应。
+        for text in [
+            r#"{"translations":[{"i":0,"text":"甲"},{"i":1","text":"他说\"},},{\""}]}"#,
+            r#"{"translations":[{"i":0,"text":"甲"},},{"i":1,"text":"他说\"},},{\""}]}"#,
+            r#"{"translations":[{"i":0,"text":"甲"},"i":1,"text":"他说\"},},{\""}]}"#,
+        ] {
+            assert!(serde_json::from_str::<Value>(text).is_err());
+            let rows = parse_translations(&repair_translations(text).unwrap()).unwrap();
+            assert_eq!(rows[0], (0, "甲".to_owned()));
+            assert_eq!(rows[1].0, 1);
+            assert!(rows[1].1.starts_with("他说\""));
+        }
+        for text in [
+            r#"{"translations":[{"i":0","text":""}]}"#,
+            r#"{"translations":[{"i":0,"text":"他说"交易"的"}]}"#,
+            "not JSON",
+        ] {
+            assert!(repair_translations(text).is_none(), "{text}");
+        }
+    }
 
     #[tokio::test]
     async fn http_calls_keep_usage_on_parse_errors_and_stop_global_faults() {
