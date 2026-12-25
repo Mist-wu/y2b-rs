@@ -121,6 +121,8 @@ PO Token Provider 使用独立的**原子 release**：安装器先写入版本�
 | `/var/lib/y2b/youtube_cookies.txt` | YouTube cookies |
 | `/var/lib/y2b/bilibili_cookies.json` | Bilibili cookies |
 
+配置了 `youtube.proxy` 时，watch 启动后最多等待 60 秒，直到代理端口可连接再开始探测和调度，避免整机重启时 WARP 尚未连通而误开认证故障窗口。
+
 systemd 资源限制：`MemoryHigh=1200M`、`MemoryMax=1600M`、`MemorySwapMax=1G`、`TasksMax=256`。
 
 ```bash

@@ -14,6 +14,11 @@ type CriticalTaskResult = (&'static str, Result<()>);
 
 pub(super) async fn watch(config_path: &Path, config: Config, db: Database) -> Result<()> {
     db.watch_started(Utc::now())?;
+    if let Some(proxy) = &config.youtube.proxy
+        && !wait_for_proxy(proxy, PROXY_READY_TIMEOUT).await
+    {
+        tracing::warn!("备用代理在启动等待期内不可连接，继续启动");
+    }
     let recovered = db.recover_incomplete_jobs()?;
     if recovered > 0 {
         tracing::warn!(count = recovered, "已恢复服务重启前的未完成任务");
@@ -68,6 +73,30 @@ pub(super) async fn watch(config_path: &Path, config: Config, db: Database) -> R
     }
     supervise_watch(tasks, schedule_loop(config_path, &config, &db)).await?;
     db.watch_stopped(Utc::now())
+}
+
+/// 整机重启时本服务可能早于 WARP 就绪，启动认证探测会在所有路由上失败并误开故障窗口，
+/// 窗口内发布的视频随后被跳过。WARP 只在隧道连通后才监听端口，能建立连接即表示可用。
+/// 上限低于 90 秒的离线判定，等待本身不会产生离线窗口。
+const PROXY_READY_TIMEOUT: Duration = Duration::from_secs(60);
+
+async fn wait_for_proxy(proxy: &str, timeout: Duration) -> bool {
+    // 配置加载时已校验地址；socks5 没有 URL 默认端口，按惯例取 1080。
+    let Ok(addresses) =
+        reqwest::Url::parse(proxy).map(|url| url.socket_addrs(|| Some(1080)).unwrap_or_default())
+    else {
+        return false;
+    };
+    tokio::time::timeout(timeout, async {
+        while tokio::net::TcpStream::connect(&addresses[..])
+            .await
+            .is_err()
+        {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .is_ok()
 }
 
 /// scheduler 在前台接收 Ctrl-C；其余关键循环进入 JoinSet。任何循环先结束（包括
@@ -406,6 +435,22 @@ async fn reap_worker(worker: &mut Option<tokio::task::JoinHandle<()>>, name: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn startup_waits_until_the_proxy_accepts_connections() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let proxy = format!("socks5h://{address}");
+        assert!(!wait_for_proxy(&proxy, Duration::from_millis(100)).await);
+        let late = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+            listener.accept().await.unwrap();
+        });
+        assert!(wait_for_proxy(&proxy, Duration::from_secs(10)).await);
+        late.await.unwrap();
+    }
 
     #[tokio::test]
     #[ignore = "由父测试进程单独启动，验证退出码"]

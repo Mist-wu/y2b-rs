@@ -1,7 +1,8 @@
 [Unit]
 Description=y2b-rs YouTube monitor and Bilibili uploader
 Wants=network-online.target
-After=network-online.target
+# warp-svc 提供 youtube.proxy；未安装时 systemd 忽略该顺序。
+After=network-online.target warp-svc.service
 
 [Service]
 Type=simple
