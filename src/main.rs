@@ -69,6 +69,9 @@ enum Cmd {
     AuthCheck,
     #[command(subcommand)]
     Channels(ChannelCmd),
+    /// 自定义词条；改动立即用于后续翻译，无需重启服务。
+    #[command(subcommand)]
+    Glossary(GlossaryCmd),
     #[command(subcommand)]
     Jobs(JobCmd),
     #[command(subcommand)]
@@ -176,6 +179,17 @@ enum ChannelCmd {
     Sync {
         id: Option<i64>,
     },
+}
+#[derive(Subcommand)]
+enum GlossaryCmd {
+    /// 列出自定义词条。
+    List,
+    /// 新增或改写词条，优先于随版本发布的词库。
+    Set { source: String, translation: String },
+    /// 删除自定义词条；随版本发布的同名词条会重新生效。
+    Remove { source: String },
+    /// 查看一段原文会用到哪些词条（含随版本发布的词库）。
+    Lookup { text: String },
 }
 #[derive(Subcommand)]
 enum JobCmd {
@@ -563,6 +577,32 @@ async fn main() -> Result<()> {
                     }
                 }
                 println!("发现 {discovered} 条候选，入队 {promoted} 条");
+            }
+        },
+        Cmd::Glossary(command) => match command {
+            GlossaryCmd::List => {
+                for (source, translation) in db.custom_glossary()? {
+                    println!("{source}\t{translation}");
+                }
+            }
+            GlossaryCmd::Set {
+                source,
+                translation,
+            } => match db.set_glossary_term(&source, &translation)? {
+                Some(previous) => println!("已更新 {source}：{previous} → {translation}"),
+                None => println!("已添加 {source} → {translation}"),
+            },
+            GlossaryCmd::Remove { source } => {
+                let translation = db
+                    .remove_glossary_term(&source)?
+                    .with_context(|| format!("没有自定义词条: {source}"))?;
+                println!("已删除 {source} → {translation}");
+            }
+            GlossaryCmd::Lookup { text } => {
+                let terms = Pipeline::new(config, db).matching_glossary(&text)?;
+                for (source, translation) in terms.as_object().into_iter().flatten() {
+                    println!("{source}\t{}", translation.as_str().unwrap_or_default());
+                }
             }
         },
         Cmd::Jobs(c) => match c {

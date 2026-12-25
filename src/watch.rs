@@ -1,7 +1,10 @@
 use super::{GATE_BATCH, backup, check_auth, refresh_download_route};
 use anyhow::{Context, Result};
 use chrono::Utc;
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use y2b_rs::{
     Config, Database,
     monitor::Monitor,
@@ -23,10 +26,10 @@ pub(super) async fn watch(config_path: &Path, config: Config, db: Database) -> R
     if recovered > 0 {
         tracing::warn!(count = recovered, "已恢复服务重启前的未完成任务");
     }
-    let monitor = Monitor::new(config.clone(), db.clone())?;
+    let (live, reloaded) = tokio::sync::watch::channel(config.clone());
     let mut tasks = tokio::task::JoinSet::<CriticalTaskResult>::new();
     tasks.spawn({
-        let cfg = config.clone();
+        let cfg = reloaded.clone();
         let database = db.clone();
         async move {
             (
@@ -35,31 +38,36 @@ pub(super) async fn watch(config_path: &Path, config: Config, db: Database) -> R
             )
         }
     });
-    tasks.spawn(async move {
-        discovery_loop(
-            monitor,
-            config.monitor.poll_seconds,
-            config.monitor.reconcile_hours,
-        )
-        .await;
-        ("discovery", Ok(()))
+    tasks.spawn({
+        let path = config_path.to_owned();
+        async move {
+            config_loop(path, live, CONFIG_CHECK_INTERVAL).await;
+            ("config reload", Ok(()))
+        }
     });
     tasks.spawn({
-        let monitor = Monitor::new(config.clone(), db.clone())?;
+        let monitor = LiveMonitor::new(&reloaded, &db)?;
+        async move {
+            discovery_loop(monitor).await;
+            ("discovery", Ok(()))
+        }
+    });
+    tasks.spawn({
+        let monitor = LiveMonitor::new(&reloaded, &db)?;
         async move {
             priority_discovery_loop(monitor).await;
             ("priority discovery", Ok(()))
         }
     });
     tasks.spawn({
-        let monitor = Monitor::new(config.clone(), db.clone())?;
+        let monitor = LiveMonitor::new(&reloaded, &db)?;
         async move {
             gate_loop(monitor).await;
             ("gate", Ok(()))
         }
     });
     tasks.spawn({
-        let maintenance_config = config.clone();
+        let maintenance_config = reloaded.clone();
         let maintenance_db = db.clone();
         async move {
             maintenance_loop(maintenance_config, maintenance_db).await;
@@ -71,8 +79,88 @@ pub(super) async fn watch(config_path: &Path, config: Config, db: Database) -> R
         let websub_db = db.clone();
         tasks.spawn(async move { ("WebSub", websub::run(websub_config, websub_db).await) });
     }
-    supervise_watch(tasks, schedule_loop(config_path, &config, &db)).await?;
+    supervise_watch(tasks, schedule_loop(&reloaded, &db)).await?;
     db.watch_stopped(Utc::now())
+}
+
+const CONFIG_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+
+/// 定期检查配置文件，内容变化且校验通过后通知各循环，无需重启服务。
+///
+/// 内容必须连续两次读取一致才采用：编辑器可能先清空再写入，而空文件也是合法配置，
+/// 会让所有设置瞬间退回默认值。无效配置只告警一次，继续使用上一份。
+async fn config_loop(path: PathBuf, live: tokio::sync::watch::Sender<Config>, interval: Duration) {
+    let mut tick = skip_interval(interval);
+    let mut pending = None;
+    let mut handled = None;
+    loop {
+        tick.tick().await;
+        let raw = tokio::fs::read(&path).await.ok();
+        if raw != pending {
+            pending = raw;
+            continue;
+        }
+        if raw == handled {
+            continue;
+        }
+        handled = raw;
+        match Config::load(&path) {
+            Ok(next) => {
+                live.send_if_modified(|current| apply_config(current, next));
+            }
+            Err(error) => tracing::warn!(
+                path = %path.display(),
+                error = %format!("{error:#}"),
+                "新配置无效，继续使用上一份"
+            ),
+        }
+    }
+}
+
+/// 换用新配置并返回是否有变化。数据库、目录和 WebSub 监听在启动时已经打开，
+/// 这两节保持启动时的值，避免同一进程混用两套路径。
+fn apply_config(current: &mut Config, mut next: Config) -> bool {
+    if next.runtime != current.runtime || next.websub != current.websub {
+        tracing::warn!("[runtime] 和 [websub] 的改动需要重启服务才生效，本次只应用其他部分");
+        next.runtime = current.runtime.clone();
+        next.websub = current.websub.clone();
+    }
+    if next == *current {
+        return false;
+    }
+    *current = next;
+    tracing::info!("配置已重新加载");
+    true
+}
+
+/// 随配置更新的 `Monitor`；每个循环独占一个，在两轮工作之间换用新配置。
+struct LiveMonitor {
+    monitor: Monitor,
+    config: tokio::sync::watch::Receiver<Config>,
+}
+
+impl LiveMonitor {
+    fn new(config: &tokio::sync::watch::Receiver<Config>, db: &Database) -> Result<Self> {
+        let config = config.clone();
+        let monitor = Monitor::new(config.borrow().clone(), db.clone())?;
+        Ok(Self { monitor, config })
+    }
+
+    fn current(&mut self) -> &Monitor {
+        if self.config.has_changed().unwrap_or(false) {
+            let config = self.config.borrow_and_update().clone();
+            self.monitor.set_config(config);
+        }
+        &self.monitor
+    }
+
+    fn discovery_periods(&self) -> (Duration, Duration) {
+        let monitor = &self.config.borrow().monitor;
+        (
+            Duration::from_secs(monitor.poll_seconds.max(1)),
+            Duration::from_secs(monitor.reconcile_hours * 3600),
+        )
+    }
 }
 
 /// 整机重启时本服务可能早于 WARP 就绪，启动认证探测会在所有路由上失败并误开故障窗口，
@@ -128,11 +216,11 @@ fn critical_task_result(
 }
 
 /// 候选闸门独立运行，逐条拉元数据不会再阻塞 RSS/Data API 等轻量发现源。
-async fn gate_loop(monitor: Monitor) {
+async fn gate_loop(mut monitor: LiveMonitor) {
     let mut tick = skip_interval(Duration::from_secs(1));
     loop {
         tick.tick().await;
-        match monitor.gate_pending_candidates(GATE_BATCH).await {
+        match monitor.current().gate_pending_candidates(GATE_BATCH).await {
             Ok(outcome) if outcome.promoted > 0 => {
                 tracing::info!(
                     promoted = outcome.promoted,
@@ -160,7 +248,7 @@ struct Workers {
 ///
 /// 单次数据库错误（例如外部命令短暂占用写锁）只记录并等下一秒重试：直接退出会
 /// 中断正在进行的投稿，把它变成需要人工核对的 `upload_uncertain`。
-async fn schedule_loop(config_path: &Path, config: &Config, db: &Database) -> Result<()> {
+async fn schedule_loop(config: &tokio::sync::watch::Receiver<Config>, db: &Database) -> Result<()> {
     let mut heartbeat = skip_interval(Duration::from_secs(30));
     let mut scheduler_tick = skip_interval(Duration::from_secs(1));
     let mut workers = Workers::default();
@@ -175,7 +263,7 @@ async fn schedule_loop(config_path: &Path, config: &Config, db: &Database) -> Re
                 }
             }
             _ = scheduler_tick.tick() => {
-                match schedule_tick(config_path, config, db, &ai_circuit_breaker, &mut workers).await {
+                match schedule_tick(config, db, &ai_circuit_breaker, &mut workers).await {
                     Ok(()) => failures = 0,
                     Err(error) => {
                         failures += 1;
@@ -198,9 +286,9 @@ async fn schedule_loop(config_path: &Path, config: &Config, db: &Database) -> Re
     outcome
 }
 
+/// 每个任务使用领取时的最新配置，执行期间不再变化。
 async fn schedule_tick(
-    config_path: &Path,
-    config: &Config,
+    config: &tokio::sync::watch::Receiver<Config>,
     db: &Database,
     ai_circuit_breaker: &AiCircuitBreaker,
     workers: &mut Workers,
@@ -213,7 +301,7 @@ async fn schedule_tick(
         && let Some(job) = db.claim_next_prepare_job()?
     {
         let pipeline = Pipeline::with_ai_circuit_breaker(
-            reload_config(config_path, config),
+            config.borrow().clone(),
             db.clone(),
             ai_circuit_breaker.clone(),
         );
@@ -227,7 +315,7 @@ async fn schedule_tick(
         && db.bilibili_submission_due(Utc::now())?
         && let Some(job) = db.next_ready_to_upload_job()?
     {
-        let pipeline = Pipeline::new(reload_config(config_path, config), db.clone());
+        let pipeline = Pipeline::new(config.borrow().clone(), db.clone());
         workers.upload = Some(tokio::spawn(async move {
             if let Err(e) = pipeline.upload_prepared_job(job).await {
                 tracing::error!(error = %e, "待上传任务失败");
@@ -239,7 +327,7 @@ async fn schedule_tick(
     if workers.subtitle.is_none()
         && let Some(job) = db.claim_next_pending_subtitle_job(pipeline::CC_MAX_ATTEMPTS)?
     {
-        let pipeline = Pipeline::new(reload_config(config_path, config), db.clone());
+        let pipeline = Pipeline::new(config.borrow().clone(), db.clone());
         workers.subtitle = Some(tokio::spawn(async move {
             let job_id = job.id.clone();
             if let Err(error) = pipeline.submit_pending_subtitle(job).await {
@@ -253,11 +341,11 @@ async fn schedule_tick(
 /// 优先频道拥有独立的 RSS 发现循环，不和普通频道共享每轮名额，也不运行
 /// yt-dlp 回退。每秒检查持久化到期时间，真正的网络请求仍由频道的
 /// `next_poll_at` 按 `monitor.poll_seconds` 限速，避免请求耗时导致错过整轮节拍。
-async fn priority_discovery_loop(monitor: Monitor) {
+async fn priority_discovery_loop(mut monitor: LiveMonitor) {
     let mut poll = skip_interval(Duration::from_secs(1));
     loop {
         poll.tick().await;
-        match monitor.poll_priority_rss().await {
+        match monitor.current().poll_priority_rss().await {
             Ok(discovered) if discovered > 0 => {
                 tracing::info!(discovered, "优先频道 RSS 发现新候选")
             }
@@ -271,19 +359,16 @@ async fn priority_discovery_loop(monitor: Monitor) {
 ///
 /// 两者共用一个任务而不是各占一个：它们都会拉起 yt-dlp，并发执行会在 2 GiB
 /// 服务器上叠加内存压力。串行执行保持了原有的资源占用特征，同时不再阻塞调度。
-async fn discovery_loop(monitor: Monitor, poll_seconds: u64, reconcile_hours: u64) {
-    let data_api_enabled = monitor.has_data_api();
+async fn discovery_loop(mut live: LiveMonitor) {
+    let data_api_enabled = live.current().has_data_api();
     // 每秒只做一次轻量到期查询；实际请求间隔由 channels.next_data_api_poll_at
     // 持久化控制，热窗 60 秒不会因为进程重启而变成无界满速。
     let mut data_api_tick = skip_interval(Duration::from_secs(1));
-    let mut poll = skip_interval(Duration::from_secs(poll_seconds.max(1)));
-    let reconcile_period = Duration::from_secs(reconcile_hours * 3600);
-    let mut reconcile = tokio::time::interval_at(
-        tokio::time::Instant::now() + reconcile_period,
-        reconcile_period,
-    );
-    reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut periods = live.discovery_periods();
+    let mut poll = skip_interval(periods.0);
+    let mut reconcile = delayed_interval(periods.1);
     loop {
+        let monitor = live.current();
         tokio::select! {
             _ = data_api_tick.tick(), if data_api_enabled => {
                 match monitor.poll_data_api().await {
@@ -317,6 +402,14 @@ async fn discovery_loop(monitor: Monitor, poll_seconds: u64, reconcile_hours: u6
                 Err(e) => tracing::error!(error = %e, "每日频道深扫失败"),
             },
         }
+        let latest = live.discovery_periods();
+        if latest.0 != periods.0 {
+            poll = skip_interval(latest.0);
+        }
+        if latest.1 != periods.1 {
+            reconcile = delayed_interval(latest.1);
+        }
+        periods = latest;
     }
 }
 
@@ -324,15 +417,19 @@ async fn discovery_loop(monitor: Monitor, poll_seconds: u64, reconcile_hours: u6
 ///
 /// 维护循环本身是关键任务；单次备份、清理和认证检查显式归为非关键操作，失败只
 /// 记录并等待下一轮，不能让一次运维故障退出整个循环。
-async fn maintenance_loop(config: Config, db: Database) {
+async fn maintenance_loop(config: tokio::sync::watch::Receiver<Config>, db: Database) {
     let mut backup_tick = skip_interval(Duration::from_secs(6 * 3600));
     let mut recovery_tick = skip_interval(Duration::from_secs(300));
     recovery_tick.tick().await;
     let mut auth_tick = skip_interval(Duration::from_secs(24 * 3600));
     loop {
         tokio::select! {
-            _ = backup_tick.tick() => run_backup_and_prune(&config, &db).await,
+            _ = backup_tick.tick() => {
+                let config = config.borrow().clone();
+                run_backup_and_prune(&config, &db).await
+            }
             _ = recovery_tick.tick() => {
+                let config = config.borrow().clone();
                 if let Err(e) = async {
                     if db.auth_incident_open()? { check_auth(&config,&db).await?; }
                     refresh_download_route(&config, &db).await?;
@@ -340,6 +437,7 @@ async fn maintenance_loop(config: Config, db: Database) {
                 }.await { tracing::warn!(error=%e,"故障恢复探测失败"); }
             }
             _ = auth_tick.tick() => {
+                let config = config.borrow().clone();
                 if let Err(e) = check_auth(&config, &db).await {
                     tracing::error!(error = %e, "认证检查失败");
                 }
@@ -354,19 +452,11 @@ fn skip_interval(period: Duration) -> tokio::time::Interval {
     interval
 }
 
-/// 每个任务开始前读取最新配置；读取失败时沿用启动配置。
-fn reload_config(path: &Path, fallback: &Config) -> Config {
-    match Config::load(path) {
-        Ok(config) => config,
-        Err(error) => {
-            tracing::warn!(
-                path = %path.display(),
-                error = %error,
-                "重新读取配置失败，本次任务沿用启动时的配置"
-            );
-            fallback.clone()
-        }
-    }
+/// 首次触发也要等满一个周期。
+fn delayed_interval(period: Duration) -> tokio::time::Interval {
+    let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval
 }
 
 /// 整库备份和历史清理都是同步的重活（拷贝整个 state.db、一个大删除事务），
@@ -435,6 +525,31 @@ async fn reap_worker(worker: &mut Option<tokio::task::JoinHandle<()>>, name: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn config_is_reloaded_when_stable_and_valid_but_keeps_startup_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut config = Config::default();
+        config.save(&path).unwrap();
+        let (live, receiver) = tokio::sync::watch::channel(config.clone());
+        let task = tokio::spawn(config_loop(path.clone(), live, Duration::from_millis(10)));
+        let settle = || tokio::time::sleep(Duration::from_millis(300));
+        settle().await;
+        assert!(!receiver.has_changed().unwrap());
+
+        config.youtube.max_duration_seconds = 60;
+        config.runtime.download_dir = "/elsewhere".into();
+        config.save(&path).unwrap();
+        settle().await;
+        assert_eq!(receiver.borrow().youtube.max_duration_seconds, 60);
+        assert_eq!(receiver.borrow().runtime, Config::default().runtime);
+
+        std::fs::write(&path, "[youtube]\nmax_duration_seconds = \"bad\"").unwrap();
+        settle().await;
+        assert_eq!(receiver.borrow().youtube.max_duration_seconds, 60);
+        task.abort();
+    }
 
     #[tokio::test]
     async fn startup_waits_until_the_proxy_accepts_connections() {

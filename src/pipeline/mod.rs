@@ -480,6 +480,12 @@ impl Pipeline {
         }
     }
 
+    /// 一段文本实际会注入 AI 提示词的词条（原文 → 译名），供 `y2b glossary lookup` 使用。
+    pub fn matching_glossary(&self, text: &str) -> Result<Value> {
+        Ok(ai_prompt::PromptPolicy::load(&self.config.ai.policy)?
+            .glossary(text, &self.db.custom_glossary()?))
+    }
+
     async fn run_with_claim_heartbeat<T, F>(
         &self,
         job_id: &str,

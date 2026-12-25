@@ -335,7 +335,8 @@ impl Pipeline {
             .ai_policy
             .get_or_try_init(|| async { PromptPolicy::load(&self.config.ai.policy) })
             .await?;
-        let system = policy.system_prompt(&input_json);
+        // 词条每次请求都从数据库读取，`y2b glossary` 的改动无需重启服务或等待下一个任务。
+        let system = policy.system_prompt(&input_json, &self.db.custom_glossary()?);
         // 每次请求读取同一专用文件，换钥立即生效；不继承 Pi 或环境变量的凭据优先级。
         let key = read_api_key(&self.config.ai.auth_file)?;
         let request = json!({

@@ -138,6 +138,7 @@ pub const CURRENT_SCHEMA_VERSION: i64 = 28;
 
 mod discovery;
 pub mod download_repair;
+pub(crate) mod glossary;
 mod incidents;
 mod jobs;
 mod maintenance;

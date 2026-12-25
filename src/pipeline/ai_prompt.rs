@@ -1,4 +1,5 @@
 //! 从外部文件加载提示词、策略和词库；每个 Pipeline 只加载一次。
+use crate::db::glossary::normalize_term as normalize;
 use anyhow::{Context, Result};
 use regex::{Regex, RegexBuilder};
 use serde_json::Value;
@@ -22,13 +23,6 @@ pub(super) struct PromptPolicy {
     terms: Vec<Term>,
     curated: Vec<Term>,
     patterns: Vec<Pattern>,
-}
-
-fn normalize(s: &str) -> String {
-    s.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
 }
 
 fn boundary_matches(text: &str, start: usize, end: usize, left: bool, right: bool) -> bool {
@@ -59,6 +53,18 @@ fn terms(layer: &Value) -> Vec<Term> {
                 translation: translation.to_owned(),
             })
         })
+        .collect()
+}
+
+fn custom_terms(custom: &BTreeMap<String, String>) -> Vec<Term> {
+    custom
+        .iter()
+        .map(|(source, translation)| Term {
+            source: source.clone(),
+            normalized: normalize(source),
+            translation: translation.clone(),
+        })
+        .filter(|term| !term.normalized.is_empty())
         .collect()
 }
 
@@ -141,7 +147,8 @@ impl PromptPolicy {
         })
     }
 
-    fn glossary(&self, input: &str) -> Value {
+    /// 输入中出现的全部词条。`custom` 是数据库里的自定义词条，优先于随 release 发布的各层。
+    pub(super) fn glossary(&self, input: &str, custom: &BTreeMap<String, String>) -> Value {
         let normalized = normalize(input);
         let mut selected = BTreeMap::new();
         select_terms(&mut selected, &self.terms, &normalized);
@@ -171,6 +178,7 @@ impl PromptPolicy {
             }
         }
         select_terms(&mut selected, &self.curated, &normalized);
+        select_terms(&mut selected, &custom_terms(custom), &normalized);
         Value::Object(
             selected
                 .into_values()
@@ -179,13 +187,40 @@ impl PromptPolicy {
         )
     }
 
-    pub(super) fn system_prompt(&self, input: &str) -> String {
+    pub(super) fn system_prompt(&self, input: &str, custom: &BTreeMap<String, String>) -> String {
         let mut policy = self.policy.clone();
-        policy["glossary"] = self.glossary(input);
+        policy["glossary"] = self.glossary(input, custom);
         format!(
             "{}{}",
             self.system_prompt,
             serde_json::to_string_pretty(&policy).expect("JSON value serializes")
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_terms_override_every_released_layer_and_only_apply_when_present() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("pi/policy.json");
+        let policy = PromptPolicy::load(&path).unwrap();
+        let none = BTreeMap::new();
+        let text = "Mortis meets NEW  brawler tonight";
+        assert_eq!(policy.glossary(text, &none)["Mortis"], "莫提斯");
+        let custom = [
+            ("mortis", "测试甲"),
+            ("New Brawler", "测试乙"),
+            ("absent", "测试丙"),
+        ]
+        .map(|(source, translation)| (source.to_owned(), translation.to_owned()))
+        .into();
+        let glossary = policy.glossary(text, &custom);
+        assert_eq!(glossary["mortis"], "测试甲");
+        assert!(glossary.get("Mortis").is_none());
+        assert_eq!(glossary["New Brawler"], "测试乙");
+        assert!(glossary.get("absent").is_none());
+        assert!(policy.system_prompt(text, &custom).contains("测试乙"));
     }
 }

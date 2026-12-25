@@ -20,7 +20,7 @@ Rust CLI 打包成单个二进制文件，用 SQLite 保存队列，可在云服
 - 投稿防重：每次投稿和字幕提交前，先把 attempt 写进数据库。进程中断、响应丢失时，任务进入 `uncertain` 状态，禁止自动重投。之后查询 B 站创作中心，标题、发布时间和 BVID 三项证据都对上才确认。
 - 可回滚的原子发布：每个版本发布到不可变的 `releases/<commit>/`，用一次 `mv -T` 切换 `current`。部署前拿 SQLite 里的维护锁并做在线快照；任一步失败，二进制和数据库成对回滚。
 - 调度与限流：RSS、Data API 和 WebSub 三路发现新视频。yt-dlp 回退有单频道冷却和全局熔断（10 分钟最多 3 次）。B 站返回限流码 `21566` 时，全局冷却 6 小时后自动重试。
-- LLM 翻译带游戏词库：从游戏客户端本地化资源提取官方译名，按“人工校订 > 数值模板 > 现行 > 历史”四层优先级注入。每次只注入字幕里实际出现的词条，控制 token 用量。
+- LLM 翻译带游戏词库：从游戏客户端本地化资源提取官方译名，按“自定义 > 人工校订 > 数值模板 > 现行 > 历史”五层优先级注入。每次只注入字幕里实际出现的词条，控制 token 用量。
 - 进程与内存限制：外部命令独占 Unix 进程组，超时时清理整棵进程树，不留孤儿进程。systemd 限制 `MemoryMax=1600M`，准备、上传、字幕三个 worker 分开排队。
 - 门禁：push 前本地 hook 跑 Gitleaks、`cargo fmt`、`clippy -D warnings` 和测试；PR 上 CI 再跑 clippy 和测试；依赖漏洞审计在 `Cargo.lock` 变动时和每周跑。详见 `docs/deploy.md`。
 
@@ -45,6 +45,7 @@ y2b config-check         # 校验配置
 y2b login youtube /path/to/cookies.txt
 y2b login bilibili
 y2b channels add 'https://www.youtube.com/@channel/videos' --mode translated
+y2b glossary set 'Star Nova' '丝塔诺娃'   # 词条、频道和大部分配置改动无需重启
 y2b check --write-baseline
 y2b watch                # 常驻运行
 ```

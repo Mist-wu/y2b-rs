@@ -125,6 +125,11 @@ impl Monitor {
         })
     }
 
+    /// 换用新配置，保留限流、熔断等运行状态。
+    pub fn set_config(&mut self, config: Config) {
+        self.config = config;
+    }
+
     pub fn has_data_api(&self) -> bool {
         self.data_api.is_some()
     }

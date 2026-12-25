@@ -165,12 +165,13 @@ async fn check_covers(config: &Config, db: &Database, lease: &RepairLease) -> Re
     anyhow::bail!("{detail}")
 }
 
-pub async fn run(config: Config, db: Database) -> Result<()> {
+pub async fn run(config: tokio::sync::watch::Receiver<Config>, db: Database) -> Result<()> {
     let mut tick = tokio::time::interval(Duration::from_secs(15));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
-        if let Err(error) = tick_once(&config, &db).await {
+        let current = config.borrow().clone();
+        if let Err(error) = tick_once(&current, &db).await {
             tracing::error!(target:"y2b_rs::download_doctor", %error, "下载诊断状态读写失败，下次检查重试");
         }
     }

@@ -260,6 +260,15 @@ impl Database {
         query_rows(&self.conn(), &sql, [renew_before], websub_channel_from_row)
     }
 
+    /// 从未提交过订阅的启用频道，即刚添加的频道。提交前会先写入回调路径，
+    /// 因此失败后不再出现在这里，由每小时的续租扫描重试。
+    pub fn new_websub_channels(&self) -> Result<Vec<WebSubChannel>> {
+        let sql = format!(
+            "SELECT {WEBSUB_CHANNEL_COLUMNS} FROM channels WHERE enabled=1 AND websub_callback_path IS NULL ORDER BY id"
+        );
+        query_rows(&self.conn(), &sql, [], websub_channel_from_row)
+    }
+
     pub fn list_websub_channels(&self) -> Result<Vec<WebSubChannel>> {
         let sql = format!("SELECT {WEBSUB_CHANNEL_COLUMNS} FROM channels ORDER BY id");
         query_rows(&self.conn(), &sql, [], websub_channel_from_row)

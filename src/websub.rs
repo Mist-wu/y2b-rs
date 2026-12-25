@@ -26,6 +26,7 @@ use uuid::Uuid;
 pub const WEBSUB_LEASE_SECONDS: u64 = 432_000;
 pub const WEBSUB_BODY_LIMIT: usize = 128 * 1024;
 const WEBSUB_RENEWAL_PERCENT: u64 = 80;
+const NEW_CHANNEL_SCAN_INTERVAL: Duration = Duration::from_secs(30);
 const WEBSUB_HUB_URL: &str = "https://pubsubhubbub.appspot.com/subscribe";
 
 /// hub 专用超时，比其余 HTTP 调用宽。
@@ -154,6 +155,22 @@ impl WebSubService {
         Ok(accepted)
     }
 
+    /// 为运行期间新添加的频道提交首次订阅，不必等到下一次每小时扫描。
+    async fn subscribe_new_channels(&self) -> Result<()> {
+        for channel in self.db.new_websub_channels()? {
+            let (channel_id, name) = (channel.id, channel.name.clone());
+            if let Err(error) = self.subscribe_channel(channel).await {
+                tracing::warn!(
+                    channel_id,
+                    channel = %name,
+                    error = %format!("{error:#}"),
+                    "新频道 WebSub 订阅失败，等待每小时续租扫描重试"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// 手动强制向 hub 提交所有启用频道的订阅请求，不受当前租约是否到期影响。
     pub async fn subscribe_all(&self) -> Result<usize> {
         let mut accepted = 0;
@@ -276,14 +293,23 @@ pub async fn run(config: WebSubConfig, db: Database) -> Result<()> {
     let renewal = async move {
         let mut tick = tokio::time::interval(Duration::from_secs(60 * 60));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut new_channels = tokio::time::interval(NEW_CHANNEL_SCAN_INTERVAL);
+        new_channels.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tick.tick().await;
-            match renewal_service.renew_due_subscriptions().await {
-                Ok(accepted) if accepted > 0 => {
-                    tracing::info!(accepted, "WebSub 订阅续租扫描完成")
+            tokio::select! {
+                biased;
+                _ = tick.tick() => match renewal_service.renew_due_subscriptions().await {
+                    Ok(accepted) if accepted > 0 => {
+                        tracing::info!(accepted, "WebSub 订阅续租扫描完成")
+                    }
+                    Ok(_) => {}
+                    Err(error) => tracing::error!(error = %error, "WebSub 订阅续租扫描失败"),
+                },
+                _ = new_channels.tick() => {
+                    if let Err(error) = renewal_service.subscribe_new_channels().await {
+                        tracing::error!(error = %error, "新频道 WebSub 订阅扫描失败");
+                    }
                 }
-                Ok(_) => {}
-                Err(error) => tracing::error!(error = %error, "WebSub 订阅续租扫描失败"),
             }
         }
     };
@@ -668,6 +694,42 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn only_channels_added_while_running_are_subscribed_and_failures_wait_for_renewal() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // setup() 的频道已有回调路径，相当于服务启动前就存在。
+        let (_dir, db, mut service, _) = setup();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let hub = Router::new().route(
+            "/",
+            axum::routing::post({
+                let requests = requests.clone();
+                async move || {
+                    requests.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        service.hub_url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, hub).await });
+
+        service.subscribe_new_channels().await.unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+        db.add_channel(
+            "UC-added",
+            "added",
+            "https://www.youtube.com/@added",
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UC-added",
+            crate::model::TransferMode::Direct,
+        )
+        .unwrap();
+        for _ in 0..2 {
+            service.subscribe_new_channels().await.unwrap();
+        }
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

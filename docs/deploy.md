@@ -55,7 +55,19 @@ ssh <server> "sudo bash /tmp/y2b-release-$release_id/deploy/deploy-app.sh /tmp/y
 > [!IMPORTANT]
 > 第 3 步不能只拷二进制。`system-prompt.txt`、`policy.json`、`audit-policy.json`、`brawl-stars-glossary.json` 与二进制必须来自同一份输入；`deploy-app.sh` 会把它们一起放入 `/opt/y2b/releases/$release_id/`。`/opt/y2b/pi` 只是指向 `current/pi` 的兼容链接，禁止再向这个固定路径单独覆盖文件。
 
-`system-prompt.txt` 在运行时从 `ai.policy` 所在目录读取。每个 Pipeline 在首次 AI 调用时加载提示词、策略和词库并缓存，后续请求直接使用缓存。仅修改提示词无需重新编译 Rust；发布新资源并重启服务后生效。提示词缺失、为空或不是 UTF-8 时会报错，不会使用内嵌内容兜底。
+`system-prompt.txt` 在运行时从 `ai.policy` 所在目录读取。每个 Pipeline 在首次 AI 调用时加载提示词、策略和词库并缓存，后续请求直接使用缓存。仅修改提示词无需重新编译 Rust；发布新资源并重启服务后生效。日常增改词条用 `y2b glossary`，不需要发布。提示词缺失、为空或不是 UTF-8 时会报错，不会使用内嵌内容兜底。
+
+### 哪些改动不需要重启
+
+| 改动 | 方式 | 生效时间 |
+| --- | --- | --- |
+| 词条 | `y2b glossary set/remove` | 下一次 AI 请求 |
+| 添加频道 | `y2b channels add` | 立即开始轮询；启用 WebSub 时 30 秒内提交推送订阅 |
+| 频道开关、模式、语言、优先级、标题前缀 | `y2b channels …` | 下一轮检查或下一个任务 |
+| `/etc/y2b/config.toml`，`[runtime]` 和 `[websub]` 除外 | 直接编辑文件 | 约 10 秒；进行中的任务沿用领取时的配置 |
+| Cookies、DeepSeek Key | `y2b login`、`y2b-set-deepseek-key` | 下一次请求 |
+
+watch 每 5 秒检查一次配置文件，内容稳定且校验通过才采用，并在日志写“配置已重新加载”。无效配置只告警，继续使用上一份；编辑后可用 `y2b config-check` 自查。`[runtime]`、`[websub]`、`/etc/y2b/y2b.env` 以及随版本发布的提示词和官方词库仍需重启或部署。
 
 ### maintenance hold 与原子 release 边界
 
