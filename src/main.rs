@@ -993,6 +993,67 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// 按 shell 规则拆分文档里的命令：支持引号，遇到行尾注释或管道停止。
+    fn shell_words(line: &str) -> Vec<String> {
+        let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
+        for c in line.chars() {
+            match (quote, c) {
+                (Some(q), _) if c == q => quote = None,
+                (None, '\'' | '"') => {
+                    quote = Some(c);
+                    word.get_or_insert_default();
+                }
+                (None, _) if c.is_whitespace() => words.extend(word.take()),
+                (None, '#' | '|') if word.is_none() => break,
+                _ => word.get_or_insert_default().push(c),
+            }
+        }
+        words.extend(word);
+        words
+    }
+
+    #[test]
+    fn documented_commands_match_the_cli() {
+        use clap::error::ErrorKind;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let documents = fs::read_dir(root.join("docs"))
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.unwrap().path())
+            .chain([root.join("README.md")]);
+        for document in documents.filter(|path| path.extension().is_some_and(|e| e == "md")) {
+            let Ok(text) = fs::read_to_string(&document) else {
+                continue;
+            };
+            let text = text
+                .replace("\\\n", " ")
+                .replace("<id>", "1")
+                .replace("<RFC3339>", "2026-01-01T00:00:00Z");
+            let commands = text
+                .lines()
+                .flat_map(|line| line.split('`'))
+                .map(|code| code.trim().trim_start_matches("sudo "))
+                .filter(|code| code.starts_with("y2b ") && !code.contains('…'));
+            for command in commands {
+                // 正文会只写命令的前半段，所以缺少参数或子命令不算错。
+                let Err(error) = Cli::try_parse_from(shell_words(command)) else {
+                    continue;
+                };
+                assert!(
+                    matches!(
+                        error.kind(),
+                        ErrorKind::MissingRequiredArgument
+                            | ErrorKind::MissingSubcommand
+                            | ErrorKind::DisplayHelp
+                            | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                    ),
+                    "{}: `{command}`\n{error}",
+                    document.display()
+                );
+            }
+        }
+    }
+
     #[test]
     fn one_backup_round_copies_the_database_once_and_keeps_period_files() {
         use std::os::unix::fs::MetadataExt;

@@ -1,0 +1,8 @@
+disallowed-methods = [
+    { path = "tokio::process::Command::spawn", reason = "use process::run_monitored: it owns the process group, TMPDIR and timeout cleanup" },
+    { path = "tokio::process::Command::output", reason = "use process::run_monitored" },
+    { path = "tokio::process::Command::status", reason = "use process::run_monitored" },
+    { path = "std::process::Command::spawn", reason = "use process::run_monitored" },
+    { path = "std::process::Command::output", reason = "use process::run_monitored" },
+    { path = "std::process::Command::status", reason = "use process::run_monitored" },
+]

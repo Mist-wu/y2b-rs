@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_methods)]
+
 mod tests {
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};

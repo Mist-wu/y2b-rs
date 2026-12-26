@@ -229,6 +229,7 @@ pub(crate) async fn run_monitored_ref(
     // 会再 fork 真正的 Python 进程，只 kill 启动器会留下 PPID=1 的 yt-dlp/Node，
     // 继续占用数百 MiB。独立进程组允许超时时一次清掉完整后代树。
     command.as_std_mut().process_group(0);
+    #[expect(clippy::disallowed_methods, reason = "唯一允许直接启动子进程的地方")]
     let mut child = command.spawn().context("启动子进程失败")?;
     let pid = child.id().context("子进程没有 PID")?;
     let mut process_group = ProcessGroupGuard::new(pid);

@@ -39,6 +39,23 @@ class AiResourceTests(unittest.TestCase):
                 placeholders = {int(index) for index in re.findall(r"\{(\d+)\}", rule["translation"])}
                 self.assertTrue(all(0 < index <= compiled.groups for index in placeholders))
 
+    def test_every_resource_is_checked_deployed_and_required_at_startup(self) -> None:
+        # 漏掉任何一处，新资源会在部署后缺失，或改动后不被依赖基线发现。
+        consumers = {
+            "deploy/deploy-app.sh": 4,  # 预检、安装（源和目标）、基线更新
+            "deploy/y2b-watch.service": 1,
+            "src/check.rs": 1,
+        }
+        for resource in sorted(path.name for path in AI_DIR.iterdir()):
+            for consumer, minimum in consumers.items():
+                if (consumer, resource) == ("src/check.rs", "policy.json"):
+                    continue  # 由 ai.policy 配置项直接指定
+                with self.subTest(resource=resource, consumer=consumer):
+                    text = (ROOT / consumer).read_text(encoding="utf-8")
+                    # 前缀断言避免 audit-policy.json 顶替 policy.json。
+                    found = re.findall(rf"(?<![\w-]){re.escape(resource)}", text)
+                    self.assertGreaterEqual(len(found), minimum)
+
 
 if __name__ == "__main__":
     unittest.main()

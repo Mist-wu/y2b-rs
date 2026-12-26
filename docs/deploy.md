@@ -61,7 +61,7 @@ ssh <server> "sudo bash /tmp/y2b-release-$release_id/deploy/deploy-app.sh /tmp/y
 
 | 改动 | 方式 | 生效时间 |
 | --- | --- | --- |
-| 词条 | `y2b glossary set/remove` | 下一次 AI 请求 |
+| 词条 | `y2b glossary set`、`y2b glossary remove` | 下一次 AI 请求 |
 | 添加频道 | `y2b channels add` | 立即开始轮询；启用 WebSub 时 30 秒内提交推送订阅 |
 | 频道开关、模式、语言、优先级、标题前缀 | `y2b channels …` | 下一轮检查或下一个任务 |
 | `/etc/y2b/config.toml`，`[runtime]` 和 `[websub]` 除外 | 直接编辑文件 | 约 10 秒；进行中的任务沿用领取时的配置 |

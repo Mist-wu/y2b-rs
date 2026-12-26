@@ -597,6 +597,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn critical_task_panic_makes_process_exit_nonzero() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
