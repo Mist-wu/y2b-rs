@@ -66,7 +66,16 @@ impl Database {
         )?)
     }
 
+    /// 手动重试的唯一入口，批量重试也要逐条走这里：投稿结果不确定的任务不能重投，
+    /// 故障窗口内发布的视频不补发（窗口的 `keep_videos` 除外）。
     pub fn retry_job(&self, id: &str) -> Result<()> {
+        // 发布时间未知时不拦，准备阶段取到元数据后会再查一次。
+        if let Some(job) = self.get_job(id)?
+            && job.published_at.is_some()
+            && let Some(reason) = self.publication_block(&job.video_id, job.published_at)?
+        {
+            anyhow::bail!("任务 {id} 不允许重试：{reason}")
+        }
         let changed = self.conn().execute(
             "UPDATE jobs SET status=CASE WHEN prepared_upload_json IS NOT NULL THEN 'ready_to_upload' ELSE 'queued' END,attempt=0,error=NULL,retry_at=NULL,updated_at=? \
              WHERE id=? AND (status IN ('dead_letter','failed') OR (status='paused' AND error IS NOT ?))",

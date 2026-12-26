@@ -1085,6 +1085,47 @@ fn retry_job_rejects_completed_active_and_uncertain_upload_states() {
 }
 
 #[test]
+fn retry_job_refuses_videos_published_inside_an_incident_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("x.db")).unwrap();
+    let start: DateTime<Utc> = "2026-01-01T00:00:00Z".parse().unwrap();
+    let end = start + chrono::Duration::hours(2);
+    let dead_job = |video_id, published| {
+        let id = db
+            .create_job(NewJob {
+                channel_id: None,
+                video_id,
+                url: "https://youtu.be/video",
+                title: None,
+                published,
+                updated: None,
+                transfer_mode: TransferMode::Direct,
+            })
+            .unwrap()
+            .unwrap();
+        db.update_job_status(&id, JobStatus::DeadLetter, Some("网络错误"))
+            .unwrap();
+        id
+    };
+    let inside = dead_job("insideVID00", Some(start));
+    let kept = dead_job("keptVIDEO00", Some(start));
+    let after = dead_job("afterVID000", Some(end));
+    let unknown = dead_job("unknownVID0", None);
+    db.record_incident(start, end, &["keptVIDEO00".into()])
+        .unwrap();
+
+    let error = db.retry_job(&inside).unwrap_err().to_string();
+    assert!(error.contains("故障窗口"), "{error}");
+    let job = db.get_job(&inside).unwrap().unwrap();
+    assert_eq!(job.status, JobStatus::DeadLetter);
+    for id in [kept, after, unknown] {
+        db.retry_job(&id).unwrap();
+        let job = db.get_job(&id).unwrap().unwrap();
+        assert_eq!(job.status, JobStatus::Queued);
+    }
+}
+
+#[test]
 fn publication_window_survives_reopen_and_checks_late_arrivals_and_ready_uploads() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("windows.db");
