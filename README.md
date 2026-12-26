@@ -21,7 +21,7 @@ Rust CLI 打包成单个二进制文件，用 SQLite 保存队列，可在云服
 - 可回滚的原子发布：每个版本发布到不可变的 `releases/<commit>/`，用一次 `mv -T` 切换 `current`。部署前拿 SQLite 里的维护锁并做在线快照；任一步失败，二进制和数据库成对回滚。
 - 调度与限流：RSS、Data API 和 WebSub 三路发现新视频。yt-dlp 回退有单频道冷却和全局熔断（10 分钟最多 3 次）。B 站返回限流码 `21566` 时，全局冷却 6 小时后自动重试。
 - LLM 翻译带游戏词库：从游戏客户端本地化资源提取官方译名，按“自定义 > 人工校订 > 数值模板 > 现行 > 历史”五层优先级注入。每次只注入字幕里实际出现的词条，控制 token 用量。
-- 进程与内存限制：外部命令独占 Unix 进程组，超时时清理整棵进程树，不留孤儿进程。systemd 限制 `MemoryMax=1600M`，准备、上传、字幕三个 worker 分开排队。
+- 进程与内存限制：外部命令独占 Unix 进程组，超时时清理整棵进程树，不留孤儿进程。systemd 限制 `MemoryMax=1600M`，准备、上传、字幕和合集各用一个 worker。
 - 门禁：push 前本地 hook 跑 Gitleaks、`cargo fmt`、`clippy -D warnings` 和测试；PR 上 CI 再跑 clippy 和测试；依赖漏洞审计在 `Cargo.lock` 变动时和每周跑。详见 `docs/deploy.md`。
 
 ## 搬运模式
@@ -33,7 +33,7 @@ Rust CLI 打包成单个二进制文件，用 SQLite 保存队列，可在云服
 
 频道默认使用 `translation.source_lang`；该语言没有字幕轨时，自动改用视频自身的原声字幕语言（以 YouTube 字幕轨为准，不看音频语言标注），识别结果记在该视频工作目录的 `source-lang` 文件里。频道显式设置语言后不再自动识别。添加频道时可传 `--source-lang ja`，已有频道使用 `y2b channels set-lang <id> ja` 设置。省略语言可查看当前值，传 `--clear` 则恢复全局配置。
 
-`video_id` 全局唯一，同一个视频不会重复入队或重复投稿。优先频道在队列中优先处理，发现频率和 WebSub 租约的关系见[发现与筛选](docs/workflow.md#发现与筛选)。
+`video_id` 全局唯一，同一个视频不会重复入队或重复投稿。优先频道在队列中优先处理。
 
 ## 快速开始
 
@@ -50,7 +50,7 @@ y2b check --write-baseline
 y2b watch                # 常驻运行
 ```
 
-运行时依赖 `yt-dlp`、`ffmpeg` 和 `biliup`；AI 由 Rust 直接请求 DeepSeek API。运行前按[部署说明](docs/deploy.md#部署)配置专用 DeepSeek 认证文件，`y2b check` 会检查依赖与凭据。
+运行时依赖 `yt-dlp`、`ffmpeg` 和 `biliup`；AI 由 Rust 直接请求 DeepSeek API。运行前按[部署说明](docs/deploy.md#发布)配置专用 DeepSeek 认证文件，`y2b check` 会检查依赖与凭据。
 
 ## 常用命令
 
@@ -67,8 +67,8 @@ y2b-rs/
 
 ## 文档
 
-- [工作流程与 DeepSeek API](docs/workflow.md)：发现、筛选、投稿参数、队列容错和词库的细节
-- [部署与运维](docs/deploy.md)：质量门禁、交叉编译部署、维护锁、依赖基线、备份与恢复
+- [部署与运维](docs/deploy.md)：发布、手工维护、词库来源和恢复
+- [故障处理](docs/incidents.md)：积压规则和历史故障
 
 ## License
 
